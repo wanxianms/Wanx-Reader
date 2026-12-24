@@ -1,8 +1,8 @@
 name: anx_reader
-description: "An e-book reader."
+description: "Wanx Reader: Android reader with Legado novel book sources."
 publish_to: 'none'
 
-version: 1.15.0+6372
+version: 1.0.0+1
 
 environment:
   sdk: '>=3.5.2 <4.0.0'

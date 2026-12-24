@@ -411,6 +411,14 @@ class Prefs extends ChangeNotifier {
     return prefs.getInt('awakeTime') ?? 5;
   }
 
+  set shownUpdateVersion(String version) {
+    prefs.setString('shownUpdateVersion', version);
+  }
+
+  String get shownUpdateVersion {
+    return prefs.getString('shownUpdateVersion') ?? '';
+  }
+
   set lastShowUpdate(DateTime time) {
     prefs.setString('lastShowUpdate', time.toIso8601String());
     notifyListeners();

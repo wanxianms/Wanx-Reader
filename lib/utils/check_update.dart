@@ -26,7 +26,7 @@ Future<void> checkUpdate(bool manualCheck) async {
   BuildContext context = navigatorKey.currentContext!;
   Response response;
   try {
-    response = await Dio().get('https://api.anx.anxcye.com/api/info/latest');
+    response = await Dio().get('https://api.github.com/repos/wanxianms/Wanx-Reader/releases/latest');
   } catch (e) {
     if (manualCheck) {
       AnxToast.show(L10n.of(context).commonFailed);
@@ -34,7 +34,8 @@ Future<void> checkUpdate(bool manualCheck) async {
     AnxLog.severe('Update: Failed to check for updates $e');
     return;
   }
-  String newVersion = response.data['version'].toString().substring(1);
+  String tag = response.data['tag_name'].toString();
+  String newVersion = tag.startsWith('v') ? tag.substring(1) : tag;
   String currentVersion = (await getAppVersion()).split('+').first;
   AnxLog.info('Update: new version $newVersion');
 
@@ -55,6 +56,9 @@ Future<void> checkUpdate(bool manualCheck) async {
     }
   }
 
+  if (needUpdate && !manualCheck && Prefs().shownUpdateVersion == newVersion) {
+    return;
+  }
   if (needUpdate) {
     if (manualCheck) {
       Navigator.of(context).pop();
@@ -77,6 +81,7 @@ $body'''),
           actions: <Widget>[
             TextButton(
               onPressed: () {
+                Prefs().shownUpdateVersion = newVersion;
                 SmartDialog.dismiss();
               },
               child: Text(L10n.of(context).commonCancel),
@@ -85,17 +90,10 @@ $body'''),
               onPressed: () {
                 launchUrl(
                     Uri.parse(
-                        'https://github.com/Anxcye/anx-reader/releases/latest'),
+                        'https://github.com/wanxianms/Wanx-Reader/releases/latest'),
                     mode: LaunchMode.externalApplication);
               },
               child: Text(L10n.of(context).updateViaGithub),
-            ),
-            TextButton(
-              onPressed: () {
-                launchUrl(Uri.parse('https://anx.anxcye.com/download'),
-                    mode: LaunchMode.externalApplication);
-              },
-              child: Text(L10n.of(context).updateViaOfficialWebsite),
             ),
           ],
         );
