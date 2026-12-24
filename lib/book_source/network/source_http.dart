@@ -1,0 +1,124 @@
+// [book-source] HTTP layer: dio + per-source headers/cookies, GBK decode,
+// per-host rate limiting, retry with backoff.
+import 'dart:convert';
+import 'dart:typed_data';
+import 'package:dio/dio.dart';
+import 'package:fast_gbk/fast_gbk.dart';
+import '../engine/analyze_url.dart';
+import '../models/book_source.dart';
+
+class SourceResponse {
+  final int status;
+  final String finalUrl, bodyText;
+  final Uint8List bytes;
+  const SourceResponse(this.status, this.finalUrl, this.bodyText, this.bytes);
+}
+
+class SourceHttp {
+  final Dio _dio;
+  final Duration minInterval;
+  final Map<String, DateTime> _lastByHost = {};
+  final Map<String, Map<String, String>> _cookiesByHost = {};
+
+  SourceHttp({Dio? dio, this.minInterval = const Duration(milliseconds: 300)})
+      : _dio = dio ??
+            Dio(BaseOptions(
+              connectTimeout: const Duration(seconds: 10),
+              receiveTimeout: const Duration(seconds: 20),
+              followRedirects: true,
+              maxRedirects: 5,
+              responseType: ResponseType.bytes,
+              validateStatus: (s) => s != null && s < 500,
+            ));
+
+  static const defaultUa =
+      'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36';
+
+  Future<void> _throttle(String url) async {
+    final host = Uri.tryParse(url)?.host ?? '';
+    final last = _lastByHost[host];
+    if (last != null) {
+      final wait = minInterval - DateTime.now().difference(last);
+      if (wait > Duration.zero) await Future.delayed(wait);
+    }
+    _lastByHost[host] = DateTime.now();
+  }
+
+  Future<SourceResponse> fetch(
+    BookSource source,
+    AnalyzedUrl target, {
+    CancelToken? cancelToken,
+    int retries = 2,
+  }) async {
+    final headers = <String, String>{
+      'User-Agent': defaultUa,
+      ...source.headerMap,
+      ...target.headers,
+    };
+    final host = Uri.tryParse(target.url)?.host ?? '';
+    if (source.enabledCookieJar && _cookiesByHost[host]?.isNotEmpty == true) {
+      headers['Cookie'] = _cookiesByHost[host]!
+          .entries
+          .map((e) => '${e.key}=${e.value}')
+          .join('; ');
+    }
+    Object? lastError;
+    for (var attempt = 0; attempt <= retries; attempt++) {
+      try {
+        await _throttle(target.url);
+        final resp = await _dio.request<List<int>>(
+          target.url,
+          data: target.body,
+          cancelToken: cancelToken,
+          options: Options(method: target.method, headers: headers),
+        );
+        final bytes = Uint8List.fromList(resp.data ?? []);
+        _saveCookies(host, resp.headers['set-cookie']);
+        return SourceResponse(
+          resp.statusCode ?? 0,
+          resp.realUri.toString(),
+          _decode(bytes, target.charset, resp.headers),
+          bytes,
+        );
+      } catch (e) {
+        lastError = e;
+        if (e is DioException && CancelToken.isCancel(e)) rethrow;
+        if (attempt < retries) {
+          await Future.delayed(Duration(milliseconds: 500 * (attempt + 1)));
+        }
+      }
+    }
+    throw Exception('请求失败(${source.bookSourceName}): $lastError');
+  }
+
+  void _saveCookies(String host, List<String>? setCookies) {
+    if (setCookies == null) return;
+    final jar = _cookiesByHost.putIfAbsent(host, () => {});
+    for (final c in setCookies) {
+      final pair = c.split(';').first.split('=');
+      if (pair.length >= 2) jar[pair[0].trim()] = pair.sublist(1).join('=');
+    }
+  }
+
+  String _decode(Uint8List bytes, String charset, Headers headers) {
+    var cs = charset.toLowerCase();
+    if (cs == 'utf-8' || cs.isEmpty) {
+      final ct = headers.value('content-type') ?? '';
+      final m = RegExp(r'charset=([\w-]+)').firstMatch(ct);
+      if (m != null) cs = m.group(1)!.toLowerCase();
+    }
+    if (cs.contains('gbk') || cs.contains('gb2312') || cs.contains('gb18030')) {
+      return gbk.decode(bytes);
+    }
+    return utf8.decode(bytes, allowMalformed: true);
+  }
+
+  Future<Uint8List> fetchBytes(String url,
+      {Map<String, String>? headers}) async {
+    await _throttle(url);
+    final resp = await _dio.get<List<int>>(url,
+        options: Options(headers: {'User-Agent': defaultUa, ...?headers}));
+    return Uint8List.fromList(resp.data ?? []);
+  }
+}
