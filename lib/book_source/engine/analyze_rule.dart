@@ -169,14 +169,27 @@ class AnalyzeRule {
   List<dynamic> _jsonPath(String path) {
     var current = <dynamic>[_jsonNode ?? _json];
     var rest = path.substring(1); // drop $
-    final tokenRe = RegExp(r'^\.([A-Za-z0-9_]+)|^\[(\*|\d+)\]|^\.\*');
+    final tokenRe = RegExp(r"^\.\.([A-Za-z0-9_]+)|^\.([A-Za-z0-9_]+)|^\[(\*|\d+)\]|^\['([^']+)'\]|^\.\*");
     while (rest.isNotEmpty) {
       final m = tokenRe.firstMatch(rest);
       if (m == null) break;
       rest = rest.substring(m.end);
       final next = <dynamic>[];
       if (m.group(1) != null) {
+        // Recursive descent $..key
         final key = m.group(1)!;
+        void walk(dynamic node) {
+          if (node is Map) {
+            if (node.containsKey(key)) next.add(node[key]);
+            node.values.forEach(walk);
+          } else if (node is List) {
+            node.forEach(walk);
+          }
+        }
+
+        current.forEach(walk);
+      } else if (m.group(2) != null || m.group(4) != null) {
+        final key = (m.group(2) ?? m.group(4))!;
         for (final node in current) {
           if (node is Map && node.containsKey(key)) next.add(node[key]);
           if (node is List) {
@@ -186,7 +199,7 @@ class AnalyzeRule {
           }
         }
       } else {
-        final idx = m.group(2);
+        final idx = m.group(3);
         for (final node in current) {
           if (node is List) {
             if (idx == null || idx == '*') {
@@ -250,8 +263,10 @@ class AnalyzeRule {
         return ([], attr);
       }
     }
-    if (selector.startsWith('//') || selector.startsWith('@xpath:')) {
-      return null; // XPath pending xpath_selector dependency.
+    if (selector.startsWith('//') ||
+        selector.startsWith('@xpath:') ||
+        selector.startsWith('.//')) {
+      return _xpath(selector);
     }
     // Default rule chain: class.x.0@tag.a@text / id.x@href / text.关键词
     final parts = selector.split('@');
@@ -271,8 +286,28 @@ class AnalyzeRule {
   }
 
   List<dom.Element> _applyStep(List<dom.Element> roots, String step) {
+    step = step.trim();
+    if (step.startsWith('@@')) step = step.substring(2);
+    if (step.isEmpty) return roots;
     final segs = step.split('.');
-    if (segs.length < 2) return roots;
+    if (segs.length < 2) {
+      // Bare tag step, e.g. .book-img-text@ul@li
+      final found = <dom.Element>[];
+      for (final root in roots) {
+        found.addAll(root.getElementsByTagName(step));
+      }
+      return found;
+    }
+    if (segs[0].isEmpty || step.startsWith('#') || step.startsWith('[')) {
+      // CSS selector step, e.g. .book-info-title / [property="og:..."]
+      final found = <dom.Element>[];
+      for (final root in roots) {
+        try {
+          found.addAll(root.querySelectorAll(step));
+        } catch (_) {}
+      }
+      return found;
+    }
     final kind = segs[0];
     final name = segs[1];
     var found = <dom.Element>[];
@@ -316,6 +351,82 @@ class AnalyzeRule {
       }
     }
     return found;
+  }
+
+
+  /// XPath subset: //tag, //tag[@a='v'], //tag[contains(@class,'x')],
+  /// /child, [n], [last()], trailing /text() or /@attr.
+  (List<dom.Element>, String)? _xpath(String rule) {
+    var expr = rule.trim();
+    if (expr.startsWith('@xpath:')) expr = expr.substring(7).trim();
+    var attr = 'text';
+    final attrMatch = RegExp(r'/@([A-Za-z_][\w-]*)$').firstMatch(expr);
+    if (attrMatch != null) {
+      attr = attrMatch.group(1)!;
+      expr = expr.substring(0, attrMatch.start);
+    } else if (expr.endsWith('/text()')) {
+      expr = expr.substring(0, expr.length - 7);
+    }
+    final root = _element ?? _doc?.documentElement;
+    if (root == null) return ([], attr);
+    var current = <dom.Element>[root];
+    // Split keeping // descendant markers.
+    final steps = <(bool, String)>[];
+    var rest = expr;
+    while (rest.isNotEmpty) {
+      final descendant = rest.startsWith('//');
+      rest = rest.substring(descendant ? 2 : 1);
+      final slash = rest.indexOf('/');
+      final step = slash < 0 ? rest : rest.substring(0, slash);
+      rest = slash < 0 ? '' : rest.substring(slash);
+      if (step.isNotEmpty && step != '.') steps.add((descendant, step));
+    }
+    for (final (descendant, step) in steps) {
+      final m = RegExp(r'^([A-Za-z_][\w-]*|\*)(.*)$').firstMatch(step);
+      if (m == null) return ([], attr);
+      final tag = m.group(1)!.toLowerCase();
+      var preds = m.group(2) ?? '';
+      var found = <dom.Element>[];
+      for (final node in current) {
+        final pool = descendant
+            ? node.querySelectorAll('*')
+            : node.children;
+        for (final el in pool) {
+          if (tag == '*' || el.localName == tag) found.add(el);
+        }
+      }
+      // Predicates [@a='v'] [contains(@a,'v')] [n] [last()]
+      while (preds.isNotEmpty) {
+        final pm = RegExp(r"^\[([^\]]+)\]").firstMatch(preds);
+        if (pm == null) break;
+        final pred = pm.group(1)!.trim();
+        preds = preds.substring(pm.end);
+        final eq = RegExp(r"^@([\w-]+)\s*=\s*['\"]([^'\"]*)['\"]$")
+            .firstMatch(pred);
+        final contains =
+            RegExp(r"^contains\(@([\w-]+),\s*['\"]([^'\"]*)['\"]\)$")
+                .firstMatch(pred);
+        final pos = int.tryParse(pred);
+        if (eq != null) {
+          found = found
+              .where((e) => (e.attributes[eq.group(1)] ?? '') == eq.group(2))
+              .toList();
+        } else if (contains != null) {
+          found = found
+              .where((e) =>
+                  (e.attributes[contains.group(1)] ?? '')
+                      .contains(contains.group(2)!))
+              .toList();
+        } else if (pred == 'last()') {
+          found = found.isEmpty ? [] : [found.last];
+        } else if (pos != null) {
+          found = (pos >= 1 && pos <= found.length) ? [found[pos - 1]] : [];
+        }
+      }
+      current = found;
+      if (current.isEmpty) break;
+    }
+    return (current, attr);
   }
 
   /// List mode: bookList / chapterList -> sub-contexts for child rules.

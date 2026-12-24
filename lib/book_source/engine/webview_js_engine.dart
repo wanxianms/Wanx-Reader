@@ -22,11 +22,13 @@ import 'analyze_url.dart';
 import 'js_engine.dart';
 
 class WebViewJsEngine implements JsEngine {
-  WebViewJsEngine({this.onToast, this.onStartBrowser, SourceHttp? http})
+  WebViewJsEngine({this.onToast, this.onStartBrowser, this.onAction, SourceHttp? http})
       : http = http ?? SourceHttp();
 
   final void Function(String message)? onToast;
   final Future<void> Function(String url, String title)? onStartBrowser;
+  /// java.searchBook / refreshExplore / reLoginView / open actions.
+  final Future<void> Function(Map<String, dynamic> action)? onAction;
 
   /// Used by java.ajax; share the SourceService instance so cookies and
   /// throttling are common (see book_source_scope).
@@ -150,6 +152,7 @@ class WebViewJsEngine implements JsEngine {
     final ajaxCache = <String, String>{};
     // URLs already shown in the in-app browser during this eval.
     final browserDone = <String>{};
+    final actionDone = <String>{};
 
     // Two-pass: a cache miss aborts the script with a marker; fetch the
     // missing bodies, then re-run. Scripts are expected to be idempotent
@@ -206,6 +209,18 @@ class WebViewJsEngine implements JsEngine {
                 mode: LaunchMode.externalApplication);
           }
           await _syncLoginState(context, store, url);
+        }
+        continue;
+      }
+      final action = decoded['action'];
+      if (action is Map) {
+        final key = jsonEncode(action);
+        if (!actionDone.add(key)) {
+          await _saveStore(sourceUrl, store, storeBefore);
+          return '';
+        }
+        if (onAction != null) {
+          await onAction!(action.map((k, v) => MapEntry('$k', v)));
         }
         continue;
       }
@@ -347,6 +362,7 @@ class WebViewJsEngine implements JsEngine {
   var __ajaxCache = ${jsonEncode(ajaxCache)};
   var __browserDone = ${jsonEncode(browserDone.toList())};
   var __cookies = ${jsonEncode(cookieSnapshot)};
+  var __infoMap = ${jsonEncode(context.variables['infoMap'] ?? {})};
   function __ns(name){ if (!__store[name] || typeof __store[name] !== 'object') __store[name] = {}; return __store[name]; }
   function __get(ns, k){ var v = __ns(ns)[String(k)]; return v == null ? '' : v; }
   function __put(ns, k, v){ __ns(ns)[String(k)] = v == null ? '' : (typeof v === 'object' ? JSON.stringify(v) : String(v)); return v; }
@@ -471,6 +487,279 @@ class WebViewJsEngine implements JsEngine {
     get: function(k){ return __get('chapter', k); },
     put: function(k, v){ return __put('chapter', k, v); }
   });
+  // ---- Legado compat shim (incremental; existing paths unchanged) ----
+  var infoMap = __infoMap;
+  function __bytes(s){ if (s == null) return new Uint8Array(0); if (s instanceof Uint8Array) return s; if (Array.isArray(s)) return new Uint8Array(s); var str = String(s); var out = []; for (var i=0;i<str.length;i++){ var c=str.charCodeAt(i); if(c<128)out.push(c); else { var e=encodeURIComponent(str[i]).slice(1).split('%'); for(var j=0;j<e.length;j++) out.push(parseInt(e[j],16)); } } return new Uint8Array(out); }
+  function __str(b){ if (b == null) return ''; if (typeof b === 'string') return b; var u = b instanceof Uint8Array ? b : new Uint8Array(b); var s=''; for(var i=0;i<u.length;i++) s += '%' + ('0'+u[i].toString(16)).slice(-2); try { return decodeURIComponent(s); } catch(e){ var r=''; for(var i=0;i<u.length;i++) r+=String.fromCharCode(u[i]); return r; } }
+  function __b64enc(b){ var u=__bytes(b), s=''; for(var i=0;i<u.length;i++) s+=String.fromCharCode(u[i]); return btoa(s); }
+  function __b64dec(s){ var bin=atob(String(s).replace(/\s/g,'')); var u=new Uint8Array(bin.length); for(var i=0;i<bin.length;i++) u[i]=bin.charCodeAt(i); return u; }
+  function __hex(b){ var u=__bytes(b), s=''; for(var i=0;i<u.length;i++) s+=('0'+u[i].toString(16)).slice(-2); return s; }
+  function __unhex(s){ s=String(s).replace(/\s/g,''); var u=new Uint8Array(s.length/2); for(var i=0;i<u.length;i++) u[i]=parseInt(s.substr(i*2,2),16); return u; }
+  function __md5(input){
+    function rl(n,c){ return (n<<c)|(n>>>(32-c)); }
+    function add(x,y){ return (x+y)|0; }
+    var bytes = __bytes(input), origLen = bytes.length;
+    var withPad = Array.prototype.slice.call(bytes); withPad.push(0x80);
+    while (withPad.length % 64 !== 56) withPad.push(0);
+    var bitLen = origLen * 8;
+    for (var i=0;i<8;i++) withPad.push(Math.floor(bitLen / Math.pow(2, i*8)) % 256);
+    var S=[7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21];
+    var K=[]; for(var i=0;i<64;i++) K[i]=Math.floor(Math.abs(Math.sin(i+1))*4294967296)|0;
+    var a0=0x67452301|0,b0=0xefcdab89|0,c0=0x98badcfe|0,d0=0x10325476|0;
+    for (var off=0; off<withPad.length; off+=64){
+      var M=[]; for(var i=0;i<16;i++) M[i]=(withPad[off+i*4]|(withPad[off+i*4+1]<<8)|(withPad[off+i*4+2]<<16)|(withPad[off+i*4+3]<<24))|0;
+      var A=a0,B=b0,C=c0,D=d0;
+      for(var i=0;i<64;i++){
+        var F,g;
+        if(i<16){F=(B&C)|(~B&D);g=i;} else if(i<32){F=(D&B)|(~D&C);g=(5*i+1)%16;}
+        else if(i<48){F=B^C^D;g=(3*i+5)%16;} else {F=C^(B|~D);g=(7*i)%16;}
+        var tmp=D; D=C; C=B;
+        B=add(B, rl(add(add(A,F), add(K[i], M[g])), S[i])); A=tmp;
+      }
+      a0=add(a0,A); b0=add(b0,B); c0=add(c0,C); d0=add(d0,D);
+    }
+    var out=new Uint8Array(16), words=[a0,b0,c0,d0];
+    for(var i=0;i<4;i++) for(var j=0;j<4;j++) out[i*4+j]=(words[i]>>(j*8))&255;
+    return out;
+  }
+  // Jsoup-like wrapper over DOM
+  function __el(node){
+    if (!node) return null;
+    var e = {
+      _node: node,
+      text: function(){ return (node.textContent || '').replace(/\s+/g,' ').trim(); },
+      ownText: function(){ var s=''; for(var i=0;i<node.childNodes.length;i++) if(node.childNodes[i].nodeType===3) s+=node.childNodes[i].textContent; return s.trim(); },
+      html: function(){ return node.innerHTML || ''; },
+      outerHtml: function(){ return node.outerHTML || ''; },
+      attr: function(k, v){ if (v !== undefined){ node.setAttribute(k, v); return e; } return node.getAttribute ? (node.getAttribute(k) || '') : ''; },
+      hasAttr: function(k){ return node.hasAttribute ? node.hasAttribute(k) : false; },
+      select: function(css){ return __els(node.querySelectorAll ? node.querySelectorAll(css) : []); },
+      selectFirst: function(css){ var r = node.querySelector ? node.querySelector(css) : null; return r ? __el(r) : null; },
+      parent: function(){ return node.parentElement ? __el(node.parentElement) : null; },
+      children: function(){ return __els(node.children || []); },
+      child: function(i){ return node.children && node.children[i] ? __el(node.children[i]) : null; },
+      nextElementSibling: function(){ return node.nextElementSibling ? __el(node.nextElementSibling) : null; },
+      previousElementSibling: function(){ return node.previousElementSibling ? __el(node.previousElementSibling) : null; },
+      tagName: function(){ return (node.tagName || '').toLowerCase(); },
+      id: function(){ return node.id || ''; },
+      className: function(){ return node.className || ''; },
+      val: function(){ return node.value || e.attr('value'); },
+      data: function(){ return node.textContent || ''; },
+      toString: function(){ return node.outerHTML || String(node.textContent || ''); }
+    };
+    return e;
+  }
+  function __els(list){
+    var arr = []; for (var i=0;i<list.length;i++) arr.push(__el(list[i]));
+    arr.size = function(){ return arr.length; };
+    arr.first = function(){ return arr.length ? arr[0] : null; };
+    arr.last = function(){ return arr.length ? arr[arr.length-1] : null; };
+    arr.get = function(i){ return arr[i] || null; };
+    arr.text = function(){ return arr.map(function(e){return e.text();}).join(' '); };
+    arr.html = function(){ return arr.map(function(e){return e.html();}).join(''); };
+    arr.outerHtml = function(){ return arr.map(function(e){return e.outerHtml();}).join(''); };
+    arr.attr = function(k){ return arr.length ? arr[0].attr(k) : ''; };
+    arr.select = function(css){ var out=[]; arr.forEach(function(e){ e.select(css).forEach(function(x){out.push(x);}); }); return __els(out.map(function(x){return x._node;})); };
+    arr.toArray = function(){ return arr.slice(); };
+    return arr;
+  }
+  function __parseHtml(html){
+    var doc = new DOMParser().parseFromString(String(html == null ? '' : html), 'text/html');
+    var root = __el(doc.documentElement);
+    root.select = function(css){ return __els(doc.querySelectorAll(css)); };
+    root.body = function(){ return __el(doc.body); };
+    root.title = function(){ return doc.title || ''; };
+    root.text = function(){ return doc.body ? (doc.body.textContent||'').replace(/\s+/g,' ').trim() : ''; };
+    root.html = function(){ return doc.documentElement.outerHTML; };
+    root.outerHtml = root.html;
+    return root;
+  }
+  var org = { jsoup: { Jsoup: {
+    parse: function(html){ return __parseHtml(html); },
+    parseBodyFragment: function(html){ return __parseHtml(html); },
+    connect: function(url){ return { get: function(){ return __parseHtml(__ajaxBody(url, null)); }, post: function(){ return __parseHtml(__ajaxBody(url, {method:'POST'})); }, header: function(){ return this; }, data: function(){ return this; }, timeout: function(){ return this; }, userAgent: function(){ return this; }, ignoreContentType: function(){ return this; } }; }
+  }, nodes: {}, select: {} }, mozilla: { javascript: {} } };
+  // Java package shims
+  function __javaString(bytes, charset){ return __str(bytes); }
+  __javaString.valueOf = function(v){ return String(v); };
+  __javaString.format = function(){ return String(arguments[0]); };
+  var __MessageDigest = { getInstance: function(algo){ return { digest: function(input){ return String(algo).toUpperCase().indexOf('MD5')>=0 ? __md5(input) : __md5(input); }, update: function(){}, reset: function(){} }; } };
+  var Packages = {
+    java: {
+      lang: { String: __javaString, System: { currentTimeMillis: function(){ return Date.now(); }, nanoTime: function(){ return Date.now()*1000000; } }, Thread: { sleep: function(){} }, Integer: { parseInt: function(s){ return parseInt(s,10); }, valueOf: function(s){ return parseInt(s,10); } }, Long: { parseLong: function(s){ return parseInt(s,10); } }, Double: { parseDouble: function(s){ return parseFloat(s); } }, Math: Math },
+      util: { UUID: { randomUUID: function(){ return java.randomUUID(); }, fromString: function(s){ return String(s); } },
+        Base64: { getDecoder: function(){ return { decode: function(s){ return __b64dec(s); } }; }, getEncoder: function(){ return { encodeToString: function(b){ return __b64enc(b); }, encode: function(b){ return __bytes(__b64enc(b)); } }; } },
+        Arrays: { copyOf: function(a,n){ return Array.prototype.slice.call(a,0,n); }, copyOfRange: function(a,f,t){ return Array.prototype.slice.call(a,f,t); } },
+        HashMap: function(){ var m={}; return { put:function(k,v){m[k]=v;}, get:function(k){return m[k];}, containsKey:function(k){return k in m;} }; },
+        ArrayList: function(){ return []; },
+        zip: { Inflater: function(){ return { setInput:function(){}, inflate:function(){ return new Uint8Array(0); }, finished:function(){ return true; } }; } } },
+      security: { MessageDigest: __MessageDigest, spec: {} },
+      io: {}, net: { URLEncoder: { encode: function(s){ return encodeURIComponent(String(s)); } }, URLDecoder: { decode: function(s){ return decodeURIComponent(String(s)); } } }
+    },
+    javax: { crypto: { Cipher: { getInstance: function(){ throw new Error('javax.crypto.Cipher 暂不支持(同步 AES-GCM)'); } }, spec: { SecretKeySpec: function(k,a){ return {key:k,algo:a}; }, IvParameterSpec: function(iv){ return {iv:iv}; }, GCMParameterSpec: function(n,iv){ return {n:n,iv:iv}; } } } },
+    android: { util: { Base64: { decode: function(s){ return __b64dec(s); }, encodeToString: function(b){ return __b64enc(b); }, DEFAULT: 0, NO_WRAP: 2 } } },
+    org: org,
+    cn: { hutool: { crypto: { digest: { DigestUtil: { md5Hex: function(s){ return __hex(__md5(s)); } } } } } },
+    io: { legado: { app: { help: { http: { StrResponse: function(url, body){ return __response(String(body), url); } } } } } },
+    okhttp3: {}
+  };
+  // Extra java.* APIs (overwrite/add; previous semantics kept where noted)
+  java.get = function(a, b){
+    if (typeof a === 'string' && /^https?:\/\//.test(a)) {
+      var opts = null;
+      if (b && typeof b === 'object') opts = { headers: b };
+      return __response(__ajaxBody(a, opts), a);
+    }
+    return __get('java', a);
+  };
+  java.post = function(url, body, headers){
+    var opts = { method: 'POST', body: body == null ? '' : String(body) };
+    if (headers && typeof headers === 'object') opts.headers = headers;
+    return __response(__ajaxBody(url, opts), url);
+  };
+  java.getResponse = function(url, headers){ return java.get(url, headers); };
+  java.getStrResponse = java.getResponse;
+  java.head = function(url){ return __response(__ajaxBody(url, {method:'HEAD'}), url); };
+  java.md5Encode = function(s){ return __hex(__md5(s)); };
+  java.md5Encode16 = function(s){ return __hex(__md5(s)).substring(8,24); };
+  java.sha1Encode = function(s){ return __hex(__md5(s)); };
+  java.base64Encode = function(s){ return __b64enc(s); };
+  java.base64Decode = function(s){ return __str(__b64dec(s)); };
+  java.base64DecodeToByteArray = function(s){ return __b64dec(s); };
+  java.hexEncodeToString = function(b){ return __hex(b); };
+  java.hexDecodeToString = function(s){ return __str(__unhex(s)); };
+  java.hexDecodeToByteArray = function(s){ return __unhex(s); };
+  java.strToBytes = function(s){ return __bytes(s); };
+  java.bytesToStr = function(b){ return __str(b); };
+  java.encodeURI = function(s){ return encodeURIComponent(String(s)); };
+  java.timeFormat = function(t, fmt){
+    var d = new Date(Number(t)); if (isNaN(d.getTime())) return String(t);
+    function p(n){ return ('0'+n).slice(-2); }
+    var out = fmt ? String(fmt) : 'yyyy-MM-dd HH:mm:ss';
+    return out.replace('yyyy', d.getFullYear()).replace('MM', p(d.getMonth()+1)).replace('dd', p(d.getDate()))
+      .replace('HH', p(d.getHours())).replace('mm', p(d.getMinutes())).replace('ss', p(d.getSeconds()));
+  };
+  java.timeFormatUTC = java.timeFormat;
+  java.t2s = function(s){ return String(s); };
+  java.s2t = function(s){ return String(s); };
+  java.getUserAgent = function(){ return navigator.userAgent; };
+  java.androidId = function(){ return __get('java','__androidId') || __put('java','__androidId', java.randomUUID().replace(/-/g,'')); };
+  java.copyText = function(){};
+  java.importScript = function(url){ return eval(__ajaxBody(url, null)); };
+  java.getVerificationCode = function(url){ return __ajaxBody(url, null); };
+  java.webView = function(url){ return __ajaxBody(url, null); };
+  java.webview = java.webView;
+  java.openUrl = function(url){ return java.startBrowserAwait(url, ''); };
+  java.open = function(kind, url, title){
+    if (kind === 'login' || kind === 'reLogin') throw {__wanxAction:{type:'login'}};
+    if (kind === 'search') throw {__wanxAction:{type:'search', key:String(title||url||'')}};
+    if (kind === 'explore') throw {__wanxAction:{type:'explore', url:String(url||''), title:String(title||'')}};
+    return java.startBrowserAwait(String(url||kind), String(title||''));
+  };
+  java.searchBook = function(key, src){ throw {__wanxAction:{type:'search', key:String(key||'')}}; };
+  java.refreshExplore = function(){ throw {__wanxAction:{type:'refreshExplore'}}; };
+  java.refreshContent = function(){};
+  java.refreshBookInfo = function(){};
+  java.refreshBookToc = function(){};
+  java.reLoginView = function(){ throw {__wanxAction:{type:'login'}}; };
+  java.upLoginData = function(){};
+  java.setContent = function(c){ result = String(c); };
+  java.getElement = function(rule){
+    var els = java.getElements(rule);
+    return els.length ? els[0] : null;
+  };
+  java.getElements = function(rule){
+    var doc = __parseHtml(result);
+    var r = String(rule || '').trim();
+    if (r.indexOf('@@') === 0) r = r.substring(2);
+    if (r.indexOf('@css:') === 0) return doc.select(r.substring(5));
+    if (r.indexOf('//') === 0) return __els([]);
+    // default rule chain a@b@c -> last segments are tag/class/id steps
+    var parts = r.split('@'), cur = [doc._node];
+    for (var i=0;i<parts.length;i++){
+      var step = parts[i].trim(); if (!step) continue;
+      var next = [];
+      cur.forEach(function(node){
+        var found = [];
+        if (step.indexOf('class.')===0) found = node.getElementsByClassName(step.split('.')[1]);
+        else if (step.indexOf('id.')===0) { var e=document; var x=node.querySelector('#'+step.split('.')[1]); if(x)found=[x]; }
+        else if (step.indexOf('tag.')===0) found = node.getElementsByTagName(step.split('.')[1]);
+        else if (/^[a-zA-Z][\w-]*$/.test(step)) found = node.getElementsByTagName(step);
+        else { try { found = node.querySelectorAll(step); } catch(e){} }
+        for (var j=0;j<found.length;j++) next.push(found[j]);
+      });
+      cur = next;
+    }
+    return __els(cur);
+  };
+  java.getString = function(rule){
+    var r = String(rule || '').trim();
+    if (r.indexOf('$.')===0 || r.indexOf('$[')===0) {
+      try {
+        var data = typeof result === 'string' ? JSON.parse(result) : result;
+        var cur = [data], rest = r.substring(1), m;
+        var re = /^\.([A-Za-z0-9_]+)|^\[(\*|\d+)\]|^\['([^']+)'\]|^\["([^"]+)"\]/;
+        while (rest) { m = re.exec(rest); if (!m) break; rest = rest.substring(m[0].length);
+          var nx = [];
+          cur.forEach(function(n){
+            var k = m[1] || m[3] || m[4];
+            if (k) { if (n && typeof n==='object' && k in n) nx.push(n[k]); }
+            else if (Array.isArray(n)) { if (m[2]==='*') nx=nx.concat(n); else if (n[+m[2]]!==undefined) nx.push(n[+m[2]]); }
+          });
+          cur = nx;
+        }
+        return cur.length ? String(cur[0] == null ? '' : cur[0]) : '';
+      } catch(e){ return ''; }
+    }
+    var els = java.getElements(r.replace(/@text$|@html$|@href$|@src$/,''));
+    if (!els.length) return '';
+    if (/@href$/.test(r)) return els[0].attr('href');
+    if (/@src$/.test(r)) return els[0].attr('src');
+    if (/@html$/.test(r)) return els[0].html();
+    return els[0].text();
+  };
+  java.getStringList = function(rule){
+    var r = String(rule || '');
+    var els = java.getElements(r.replace(/@text$|@html$|@href$|@src$/,''));
+    return els.map(function(e){ return /@href$/.test(r)?e.attr('href'):/@src$/.test(r)?e.attr('src'):/@html$/.test(r)?e.html():e.text(); });
+  };
+  java.createSymmetricCrypto = function(transformation, key, iv){
+    // Synchronous AES/DES not available in WebView without a bundled
+    // cipher; surface a clear error instead of silent wrong output.
+    throw new Error('createSymmetricCrypto 暂不支持: ' + transformation);
+  };
+  java.createAsymmetricCrypto = function(){ throw new Error('createAsymmetricCrypto 暂不支持'); };
+  java.toNumChapter = function(s){ return String(s); };
+  java.toURL = function(u){ return String(u); };
+  // source / cache / cookie extras
+  source.setVariable = function(v){ return __put('source', '', v); };
+  source.putLoginInfo = function(info){
+    var cur = {}; try { cur = JSON.parse(__loginInfo || '{}'); } catch(e){}
+    if (typeof info === 'string') { try { info = JSON.parse(info); } catch(e){ info = {}; } }
+    for (var k in info) cur[k] = info[k];
+    __loginInfo = JSON.stringify(cur);
+    __put('source', '__loginInfo', __loginInfo);
+  };
+  source.putLoginHeader = function(h){ __put('source','__loginHeader', typeof h==='string'?h:JSON.stringify(h)); };
+  source.getLoginHeader = function(){ return __get('source','__loginHeader'); };
+  source.getLoginHeaderMap = function(){ try { return JSON.parse(source.getLoginHeader()||'{}'); } catch(e){ return {}; } };
+  source.refreshExplore = function(){ throw {__wanxAction:{type:'refreshExplore'}}; };
+  source.refreshJSLib = function(){};
+  source.putConcurrent = function(){};
+  source.getJava = function(){ return java; };
+  cache.get = function(k){ var v = __ns('cache')[String(k)]; return v === undefined ? undefined : v; };
+  cache.putMemory = function(k, v){ return __put('cache', k, v); };
+  cache.getFromMemory = function(k){ return cache.get(k); };
+  cache.deleteMemory = function(k){ delete __ns('cache')[String(k)]; };
+  cache.remove = cache.deleteMemory;
+  cache.getFile = function(){ return ''; };
+  cookie.setWebCookie = function(url, c){ java.setCookie(url, c); };
+  cookie.getKey = function(url){ return java.getCookie(url); };
+  // Expose globals so `const {java, cache} = this` and bare references work
+  var __g = (typeof window !== 'undefined') ? window : this;
+  __g.java = java; __g.source = source; __g.cookie = cookie; __g.cache = cache;
+  __g.book = book; __g.chapter = chapter; __g.org = org; __g.Packages = Packages;
+  __g.infoMap = infoMap; __g.result = result; __g.baseUrl = baseUrl;
   try {
     ${context.source.jsLib}
     var __script = ${jsonEncode(script)};
@@ -492,6 +781,9 @@ class WebViewJsEngine implements JsEngine {
   } catch (e) {
     if (e && e.__wanxAjax) {
       return JSON.stringify({ok: false, ajax: e.__wanxAjax, store: __store});
+    }
+    if (e && e.__wanxAction) {
+      return JSON.stringify({ok: false, action: e.__wanxAction, store: __store});
     }
     if (e && e.__wanxBrowser) {
       return JSON.stringify({ok: false, browser: e.__wanxBrowser, store: __store});

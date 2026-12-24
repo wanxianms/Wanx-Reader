@@ -16,8 +16,9 @@ class SourceExplorePage extends StatefulWidget {
 class _SourceExplorePageState extends State<SourceExplorePage> {
   List<BookSource> _sources = [];
   BookSource? _source;
-  List<({String name, String url})> _categories = [];
-  ({String name, String url})? _category;
+  List<ExploreCategory> _categories = [];
+  ExploreCategory? _category;
+  final Map<String, dynamic> _infoMap = {};
   List<SearchBook> _books = [];
   int _page = 1;
   bool _loading = false;
@@ -26,7 +27,62 @@ class _SourceExplorePageState extends State<SourceExplorePage> {
   @override
   void initState() {
     super.initState();
+    bookSourceActionHandler = _handleAction;
     _init();
+  }
+
+  @override
+  void dispose() {
+    if (bookSourceActionHandler == _handleAction) {
+      bookSourceActionHandler = null;
+    }
+    super.dispose();
+  }
+
+  Future<void> _handleAction(Map<String, dynamic> action) async {
+    if (!mounted) return;
+    switch (action['type']) {
+      case 'search':
+        final key = '${action['key'] ?? ''}'.trim();
+        if (key.isEmpty) {
+          sourceToast('请输入关键字');
+          return;
+        }
+        setState(() { _loading = true; _error = null; _books = []; });
+        try {
+          final books = await bookSourceService.search(_source!, key);
+          if (mounted) setState(() { _books = books; _loading = false;
+            if (books.isEmpty) _error = '搜索无结果'; });
+        } catch (e) {
+          if (mounted) setState(() { _loading = false; _error = '$e'; });
+        }
+      case 'refreshExplore':
+        if (_source != null) await _selectSource(_source!);
+      case 'login':
+        if (_source != null) await openSourceLogin(context, _source!);
+      case 'explore':
+        final url = '${action['url'] ?? ''}';
+        if (url.isNotEmpty) {
+          await _selectCategory((name: '${action['title'] ?? ''}', url: url,
+              type: '', action: '', chars: <String>[], defaultValue: ''));
+        }
+    }
+  }
+
+  Future<void> _runCategoryAction(ExploreCategory c) async {
+    final source = _source;
+    if (source == null || c.action.trim().isEmpty) return;
+    setState(() { _loading = true; _error = null; });
+    try {
+      await bookSourceService.evalAction(source, c.action, infoMap: _infoMap);
+      if (!mounted) return;
+      setState(() => _loading = false);
+      // Actions usually change config; refresh categories to reflect it.
+      // Search actions already filled the list; don't overwrite it.
+      if (!c.action.contains('searchBook')) await _selectSource(source);
+    } catch (e) {
+      if (mounted) setState(() { _loading = false; _error = '$e'; });
+    }
   }
 
   Future<void> _init() async {
@@ -50,11 +106,16 @@ class _SourceExplorePageState extends State<SourceExplorePage> {
       final categories =
           await bookSourceService.exploreCategories(source);
       if (!mounted) return;
+      for (final c in categories) {
+        if (c.defaultValue.isNotEmpty) {
+          _infoMap.putIfAbsent(c.name, () => c.defaultValue);
+        }
+      }
       setState(() {
         _categories = categories;
         _loading = false;
       });
-      final withUrl = categories.where((c) => c.url.isNotEmpty).toList();
+      final withUrl = categories.where((c) => c.url.isNotEmpty && c.action.isEmpty).toList();
       final first = withUrl.isEmpty ? null : withUrl.first;
       if (first != null) await _selectCategory(first);
     } catch (e) {
@@ -67,7 +128,7 @@ class _SourceExplorePageState extends State<SourceExplorePage> {
     }
   }
 
-  Future<void> _selectCategory(({String name, String url}) category) async {
+  Future<void> _selectCategory(ExploreCategory category) async {
     if (category.url.isEmpty) return;
     setState(() {
       _category = category;
@@ -92,7 +153,11 @@ class _SourceExplorePageState extends State<SourceExplorePage> {
         _books = page == 1 ? books : [..._books, ...books];
         _page = page;
         _loading = false;
-        if (books.isEmpty && page == 1) _error = '该分类没有书籍';
+        if (books.isEmpty && page == 1) {
+          _error = bookSourceService.lastEmptyReason.isEmpty
+              ? '该分类没有书籍'
+              : '该分类没有书籍：${bookSourceService.lastEmptyReason}';
+        }
       });
     } catch (e) {
       if (mounted) {
@@ -151,7 +216,37 @@ class _SourceExplorePageState extends State<SourceExplorePage> {
                 runSpacing: 4,
                 children: [
                   for (final c in _categories)
-                    if (c.url.isEmpty)
+                    if (c.type == 'text')
+                      SizedBox(
+                        width: 180,
+                        child: TextField(
+                          decoration: InputDecoration(
+                              labelText: c.name, isDense: true),
+                          onChanged: (v) => _infoMap[c.name] = v,
+                        ),
+                      )
+                    else if (c.type == 'select' && c.chars.isNotEmpty)
+                      DropdownButton<String>(
+                        hint: Text(c.name),
+                        value: _infoMap[c.name] as String? ??
+                            (c.defaultValue.isEmpty
+                                ? null
+                                : c.defaultValue),
+                        items: [
+                          for (final ch in c.chars)
+                            DropdownMenuItem(value: ch, child: Text(ch)),
+                        ],
+                        onChanged: (v) async {
+                          setState(() => _infoMap[c.name] = v);
+                          await _runCategoryAction(c);
+                        },
+                      )
+                    else if (c.type == 'button' || c.action.isNotEmpty)
+                      ActionChip(
+                        label: Text(c.name),
+                        onPressed: () => _runCategoryAction(c),
+                      )
+                    else if (c.url.isEmpty)
                       Padding(
                         padding: const EdgeInsets.only(top: 8),
                         child: Text(c.name,

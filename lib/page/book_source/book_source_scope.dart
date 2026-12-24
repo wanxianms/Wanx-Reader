@@ -8,6 +8,10 @@ import 'package:flutter/material.dart';
 
 final bookSourceDao = BookSourceDao();
 
+/// Set by the explore page to receive java.searchBook/refreshExplore/
+/// reLoginView actions from source scripts.
+Future<void> Function(Map<String, dynamic> action)? bookSourceActionHandler;
+
 final _bookSourceHttp = SourceHttp();
 
 /// Shared JS engine. java.startBrowserAwait/startBrowser open the
@@ -15,6 +19,7 @@ final _bookSourceHttp = SourceHttp();
 /// instead of an external browser.
 final bookSourceJsEngine = WebViewJsEngine(
   onToast: (m) => AnxToast.show(m),
+  onAction: (action) async => bookSourceActionHandler?.call(action),
   http: _bookSourceHttp,
   onStartBrowser: (url, title) async {
     final context = navigatorKey.currentContext;

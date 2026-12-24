@@ -65,8 +65,8 @@ Future<void> checkUpdate(bool manualCheck) async {
     }
     SmartDialog.show(
       builder: (BuildContext context) {
-        final body =
-            response.data['body'].toString().split('\n').skip(1).join('\n');
+        final rawBody = (response.data['body'] ?? '').toString().trim();
+        final body = rawBody.isEmpty ? '本次更新内容见 GitHub Release。' : rawBody;
         return AlertDialog(
           title: Text(L10n.of(context).commonNewVersion,
               style: const TextStyle(

@@ -17,7 +17,18 @@ class SourceException implements Exception {
   String toString() => '[$sourceName/$stage] $message';
 }
 
+typedef ExploreCategory = ({
+  String name,
+  String url,
+  String type,
+  String action,
+  List<String> chars,
+  String defaultValue
+});
+
 class SourceService {
+  /// Why the last explore/search list was empty (parse vs truly empty).
+  String lastEmptyReason = '';
   final SourceHttp http;
   final JsEngine jsEngine;
   SourceService({SourceHttp? http, this.jsEngine = const StubJsEngine()})
@@ -265,7 +276,7 @@ class SourceService {
 
   /// Explore categories. Supports "name::url" lines and @js returning a
   /// JSON array of {title, url} (Legado explore style, e.g. 番茄源).
-  Future<List<({String name, String url})>> exploreCategories(
+  Future<List<ExploreCategory>> exploreCategories(
       BookSource source) async {
     var text = source.exploreUrl.trim();
     final isScript = text.startsWith('@js:') ||
@@ -287,7 +298,13 @@ class SourceService {
               .whereType<Map>()
               .map((e) => (
                     name: '${e['title'] ?? e['name'] ?? ''}',
-                    url: '${e['url'] ?? ''}'
+                    url: '${e['url'] ?? ''}',
+                    type: '${e['type'] ?? ''}',
+                    action: '${e['action'] ?? ''}',
+                    chars: e['chars'] is List
+                        ? (e['chars'] as List).map((c) => '$c').toList()
+                        : <String>[],
+                    defaultValue: '${e['default'] ?? ''}'
                   ))
               .where((e) => e.name.isNotEmpty)
               .toList();
@@ -299,7 +316,14 @@ class SourceService {
         final decoded = jsonDecode(text);
         if (decoded is Map) {
           return decoded.entries
-              .map((e) => (name: '${e.key}', url: '${e.value ?? ''}'))
+              .map((e) => (
+                    name: '${e.key}',
+                    url: '${e.value ?? ''}',
+                    type: '',
+                    action: '',
+                    chars: <String>[],
+                    defaultValue: ''
+                  ))
               .where((e) => e.name.isNotEmpty)
               .toList();
         }
@@ -311,7 +335,14 @@ class SourceService {
         .where((line) => line.contains('::'))
         .map((line) {
           final i = line.indexOf('::');
-          return (name: line.substring(0, i), url: line.substring(i + 2));
+          return (
+            name: line.substring(0, i),
+            url: line.substring(i + 2),
+            type: '',
+            action: '',
+            chars: <String>[],
+            defaultValue: ''
+          );
         })
         .toList();
   }
@@ -320,7 +351,33 @@ class SourceService {
       {int page = 1, CancelToken? cancelToken}) async {
     final rule = await _fetchRule(source, categoryUrl, 'explore',
         page: page, cancelToken: cancelToken);
-    return _parseBookList(source, rule, source.ruleExplore);
+    // Many sources leave ruleExplore empty and reuse ruleSearch (起点).
+    final exploreRule = source.ruleExplore.bookList.trim().isEmpty
+        ? source.ruleSearch
+        : source.ruleExplore;
+    final books = await _parseBookList(source, rule, exploreRule);
+    if (books.isEmpty) {
+      final nodes = exploreRule.bookList.trim().isEmpty
+          ? 0
+          : (await _getElements(source, rule, exploreRule.bookList)).length;
+      lastEmptyReason = nodes == 0
+          ? '列表规则未匹配到任何节点(bookList: ${exploreRule.bookList})，'
+              '响应长度 ${rule.content.length}'
+          : '匹配到 $nodes 个节点但书名/链接为空(name: ${exploreRule.name}, '
+              'bookUrl: ${exploreRule.bookUrl})';
+    } else {
+      lastEmptyReason = '';
+    }
+    return books;
+  }
+
+  /// Run an explore-category / loginUi action script with infoMap.
+  Future<String> evalAction(BookSource source, String action,
+      {Map<String, dynamic> infoMap = const {}}) {
+    return jsEngine.eval(
+        action,
+        JsContext(
+            source: source, variables: {'infoMap': infoMap, 'page': 1}));
   }
 
   Future<SourceBookInfo> bookInfo(BookSource source, String bookUrl) async {
