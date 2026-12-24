@@ -684,7 +684,7 @@ class WebViewJsEngine implements JsEngine {
         if (step.indexOf('class.')===0) found = node.getElementsByClassName(step.split('.')[1]);
         else if (step.indexOf('id.')===0) { var e=document; var x=node.querySelector('#'+step.split('.')[1]); if(x)found=[x]; }
         else if (step.indexOf('tag.')===0) found = node.getElementsByTagName(step.split('.')[1]);
-        else if (/^[a-zA-Z][\w-]*$/.test(step)) found = node.getElementsByTagName(step);
+        else if (/^[a-zA-Z][\w-]*\$/.test(step)) found = node.getElementsByTagName(step);
         else { try { found = node.querySelectorAll(step); } catch(e){} }
         for (var j=0;j<found.length;j++) next.push(found[j]);
       });
@@ -694,7 +694,7 @@ class WebViewJsEngine implements JsEngine {
   };
   java.getString = function(rule){
     var r = String(rule || '').trim();
-    if (r.indexOf('$.')===0 || r.indexOf('$[')===0) {
+    if (r.indexOf('\$.')===0 || r.indexOf('\$[')===0) {
       try {
         var data = typeof result === 'string' ? JSON.parse(result) : result;
         var cur = [data], rest = r.substring(1), m;
@@ -711,17 +711,17 @@ class WebViewJsEngine implements JsEngine {
         return cur.length ? String(cur[0] == null ? '' : cur[0]) : '';
       } catch(e){ return ''; }
     }
-    var els = java.getElements(r.replace(/@text$|@html$|@href$|@src$/,''));
+    var els = java.getElements(r.replace(/@text\$|@html\$|@href\$|@src\$/,''));
     if (!els.length) return '';
-    if (/@href$/.test(r)) return els[0].attr('href');
-    if (/@src$/.test(r)) return els[0].attr('src');
-    if (/@html$/.test(r)) return els[0].html();
+    if (/@href\$/.test(r)) return els[0].attr('href');
+    if (/@src\$/.test(r)) return els[0].attr('src');
+    if (/@html\$/.test(r)) return els[0].html();
     return els[0].text();
   };
   java.getStringList = function(rule){
     var r = String(rule || '');
-    var els = java.getElements(r.replace(/@text$|@html$|@href$|@src$/,''));
-    return els.map(function(e){ return /@href$/.test(r)?e.attr('href'):/@src$/.test(r)?e.attr('src'):/@html$/.test(r)?e.html():e.text(); });
+    var els = java.getElements(r.replace(/@text\$|@html\$|@href\$|@src\$/,''));
+    return els.map(function(e){ return /@href\$/.test(r)?e.attr('href'):/@src\$/.test(r)?e.attr('src'):/@html\$/.test(r)?e.html():e.text(); });
   };
   java.createSymmetricCrypto = function(transformation, key, iv){
     // Synchronous AES/DES not available in WebView without a bundled
