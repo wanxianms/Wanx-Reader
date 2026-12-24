@@ -103,7 +103,10 @@ class AnalyzeUrl {
     }
     if (expr.substring(pos).trim().isNotEmpty || tokens.isEmpty) return null;
     var i = 0;
-    num? parseExpr() {
+    late num? Function() parseExpr;
+    late num? Function() parseTerm;
+    late num? Function() parseFactor;
+    parseExpr = () {
       var v = parseTerm();
       while (v != null && i < tokens.length &&
           (tokens[i] == '+' || tokens[i] == '-')) {
@@ -113,9 +116,9 @@ class AnalyzeUrl {
         v = op == '+' ? v + rhs : v - rhs;
       }
       return v;
-    }
+    };
 
-    num? parseTerm() {
+    parseTerm = () {
       var v = parseFactor();
       while (v != null && i < tokens.length &&
           (tokens[i] == '*' || tokens[i] == '/')) {
@@ -125,9 +128,9 @@ class AnalyzeUrl {
         v = op == '*' ? v * rhs : v / rhs;
       }
       return v;
-    }
+    };
 
-    num? parseFactor() {
+    parseFactor = () {
       if (i >= tokens.length) return null;
       final t = tokens[i++];
       if (t == 'page') return page;
@@ -141,7 +144,7 @@ class AnalyzeUrl {
         return v == null ? null : -v;
       }
       return num.tryParse(t);
-    }
+    };
 
     final result = parseExpr();
     if (result == null || i != tokens.length) return null;

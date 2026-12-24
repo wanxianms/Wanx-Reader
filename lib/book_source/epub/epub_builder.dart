@@ -24,7 +24,7 @@ class EpubBuilder {
     final archive = Archive();
     void add(String path, List<int> bytes, {bool store = false}) {
       final file = ArchiveFile(path, bytes.length, bytes);
-      if (store) file.compressionType = ArchiveFile.STORE;
+      if (store) file.compress = false;
       archive.addFile(file);
     }
 
