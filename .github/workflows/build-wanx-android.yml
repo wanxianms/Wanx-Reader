@@ -11,6 +11,9 @@ on:
       - 'pubspec.lock'
       - '.github/workflows/build-wanx-android.yml'
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -43,11 +46,19 @@ jobs:
           dart run build_runner build --delete-conflicting-outputs
           flutter build apk --release --target-platform android-arm64
       - name: Rename
+        id: ver
         run: |
           VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d+ -f1)
           mv build/app/outputs/flutter-apk/app-release.apk "Wanx-Reader-android-v${VERSION}-arm64-v8a.apk"
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
       - uses: actions/upload-artifact@v4
         with:
           name: wanx-reader-android
           path: Wanx-Reader-android-*.apk
           if-no-files-found: error
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: Wanx Reader v${{ steps.ver.outputs.version }}
+          files: Wanx-Reader-android-*.apk
