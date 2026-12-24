@@ -62,3 +62,5 @@ jobs:
           tag_name: v${{ steps.ver.outputs.version }}
           name: Wanx Reader v${{ steps.ver.outputs.version }}
           files: Wanx-Reader-android-*.apk
+          body_path: CHANGELOG.md
+          
