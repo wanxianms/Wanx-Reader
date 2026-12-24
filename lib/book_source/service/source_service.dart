@@ -33,29 +33,141 @@ class SourceService {
       );
 
   /// Evaluate one rule against [node], handling `base@js:script`,
-  /// `@js:script` (result = raw content) and `<js>...</js>`.
+  /// `@js:script` (result = node content), `<js>...</js>` (optionally
+  /// chained with `@js:` or `##` purification), and `||` / `&&` / `%%`
+  /// branches whose parts contain JS. Non-JS rules go through
+  /// [AnalyzeRule.getString] exactly as before.
   Future<String> getValue(
       BookSource source, AnalyzeRule node, String rule) async {
     rule = rule.trim();
     if (rule.isEmpty) return '';
-    final jsIdx = rule.indexOf('@js:');
-    if (jsIdx >= 0) {
-      final base = rule.substring(0, jsIdx).trim();
-      final script = rule.substring(jsIdx + 4).trim();
-      final result = base.isEmpty ? node.content : node.getString(base);
-      return jsEngine.eval(
-          script, _ctx(source, result: result, baseUrl: node.baseUrl));
-    }
-    if (rule.contains('<js>')) {
-      final m = RegExp(r'<js>(.*?)</js>', dotAll: true).firstMatch(rule);
-      if (m != null) {
-        final base = rule.replaceAll(m.group(0)!, '').trim();
-        final result = base.isEmpty ? node.content : node.getString(base);
-        return jsEngine.eval(
-            m.group(1)!, _ctx(source, result: result, baseUrl: node.baseUrl));
+    if (!ruleNeedsJs(rule)) return node.getString(rule);
+
+    for (final sep in ['||', '&&', '%%']) {
+      final branches = _splitBranches(rule, sep);
+      if (branches != null) {
+        if (sep == '||') {
+          for (final branch in branches) {
+            final value = await getValue(source, node, branch);
+            if (value.isNotEmpty) return value;
+          }
+          return '';
+        }
+        final values = <String>[];
+        for (final branch in branches) {
+          values.add(await getValue(source, node, branch));
+        }
+        return values.join();
       }
     }
-    return node.getString(rule);
+
+    final jsIdx = rule.indexOf('@js:');
+    final tagIdx = rule.indexOf('<js>');
+    if (tagIdx >= 0 && (jsIdx < 0 || tagIdx < jsIdx)) {
+      final end = rule.indexOf('</js>', tagIdx);
+      final script =
+          end < 0 ? rule.substring(tagIdx + 4) : rule.substring(tagIdx + 4, end);
+      var base = rule.substring(0, tagIdx).trim();
+      if (base.endsWith('@')) base = base.substring(0, base.length - 1);
+      final result = base.isEmpty
+          ? node.nodeContent
+          : await _baseResult(source, node, base);
+      final value = await jsEngine.eval(
+          script, _ctx(source, result: result, baseUrl: node.baseUrl));
+      final rest = end < 0 ? '' : rule.substring(end + 5).trim();
+      if (rest.isEmpty) return value;
+      if (rest.startsWith('@js:')) {
+        return jsEngine.eval(rest.substring(4).trim(),
+            _ctx(source, result: value, baseUrl: node.baseUrl));
+      }
+      if (rest.startsWith('##')) return _purify(value, rest);
+      return value + rest;
+    }
+    // @js: form (jsIdx >= 0 here, since ruleNeedsJs matched something).
+    final base = rule.substring(0, jsIdx).trim();
+    final script = rule.substring(jsIdx + 4).trim();
+    final result =
+        base.isEmpty ? node.nodeContent : await _baseResult(source, node, base);
+    return jsEngine.eval(
+        script, _ctx(source, result: result, baseUrl: node.baseUrl));
+  }
+
+  /// Base part of a JS rule: recurse if it contains JS itself, else
+  /// evaluate with JSON-aware result (objects/arrays as JSON text).
+  Future<String> _baseResult(
+      BookSource source, AnalyzeRule node, String base) {
+    return ruleNeedsJs(base)
+        ? getValue(source, node, base)
+        : Future.value(node.getJsResult(base));
+  }
+
+  /// Split `a@js:x||$.b@js:y` style branches. Returns null when the
+  /// separator is more likely a JS operator inside a script (rule starts
+  /// with @js:/<js>, or following parts do not look like rules).
+  List<String>? _splitBranches(String rule, String sep) {
+    if (rule.startsWith('@js:') || rule.startsWith('<js>')) return null;
+    final parts = rule.split(sep);
+    if (parts.length < 2) return null;
+    final ruleLike =
+        RegExp(r'^(\$\.|\$\[|@css:|@js:|<js>|class\.|id\.|tag\.|text\.|//|https?://)');
+    if (!parts.skip(1).every((e) => ruleLike.hasMatch(e.trim()))) {
+      return null;
+    }
+    return parts.map((e) => e.trim()).toList();
+  }
+
+  String _purify(String value, String rest) {
+    var out = value;
+    final parts = rest.substring(2).split('##');
+    for (var i = 0; i + 1 < parts.length; i += 2) {
+      try {
+        out = out.replaceAll(RegExp(parts[i]), parts[i + 1]);
+      } catch (_) {}
+    }
+    return out;
+  }
+
+  /// List rules (bookList / chapterList). Non-JS rules use
+  /// [AnalyzeRule.getElements] as before; JS rules are evaluated with
+  /// [getValue] and the output (JSON array of objects/strings, HTML, or
+  /// newline-separated entries) becomes the child node list.
+  Future<List<AnalyzeRule>> _getElements(
+      BookSource source, AnalyzeRule rule, String listRule) async {
+    final trimmed = listRule.trim();
+    if (trimmed.isEmpty) return [];
+    if (!ruleNeedsJs(trimmed)) return rule.getElements(trimmed);
+    final out = await getValue(source, rule, trimmed);
+    return _nodesFromJsOutput(out, rule.baseUrl);
+  }
+
+  List<AnalyzeRule> _nodesFromJsOutput(String out, String baseUrl) {
+    final text = out.trim();
+    if (text.isEmpty) return [];
+    try {
+      final decoded = jsonDecode(text);
+      if (decoded is List) {
+        return decoded
+            .map((e) => e is String
+                ? AnalyzeRule(e, baseUrl: baseUrl)
+                : AnalyzeRule.fromJsonNode(e, baseUrl: baseUrl))
+            .toList();
+      }
+      if (decoded is Map) {
+        for (final v in decoded.values) {
+          if (v is List) {
+            return _nodesFromJsOutput(jsonEncode(v), baseUrl);
+          }
+        }
+        return [AnalyzeRule.fromJsonNode(decoded, baseUrl: baseUrl)];
+      }
+    } catch (_) {}
+    if (text.contains('<')) return [AnalyzeRule(text, baseUrl: baseUrl)];
+    return text
+        .split('\n')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .map((e) => AnalyzeRule.fromJsonNode(e, baseUrl: baseUrl))
+        .toList();
   }
 
   /// Fill remaining {{expr}} templates that AnalyzeUrl cannot handle
@@ -84,7 +196,17 @@ class SourceService {
       BookSource source, String urlRule, String stage,
       {String key = '', int page = 1, CancelToken? cancelToken}) async {
     try {
-      var text = await _fillJsTemplates(source, urlRule, key, page);
+      var text = urlRule.trim();
+      if (text.contains('<js>')) {
+        final tagIdx = text.indexOf('<js>');
+        final tagEnd = text.indexOf('</js>', tagIdx);
+        final script = tagEnd < 0
+            ? text.substring(tagIdx + 4)
+            : text.substring(tagIdx + 4, tagEnd);
+        text = await jsEngine.eval(
+            script, _ctx(source, result: '', key: key, page: page));
+      }
+      text = await _fillJsTemplates(source, text, key, page);
       var analyzed = AnalyzeUrl.parse(text,
           key: key, page: page, baseUrl: source.bookSourceUrl);
       if (analyzed.needsJs) {
@@ -112,7 +234,7 @@ class SourceService {
   Future<List<SearchBook>> _parseBookList(
       BookSource source, AnalyzeRule rule, SearchRule r) async {
     final books = <SearchBook>[];
-    for (final node in rule.getElements(r.bookList)) {
+    for (final node in await _getElements(source, rule, r.bookList)) {
       Future<String> g(String x) =>
           x.isEmpty ? Future.value('') : getValue(source, node, x);
       final name = await g(r.name);
@@ -146,9 +268,15 @@ class SourceService {
   Future<List<({String name, String url})>> exploreCategories(
       BookSource source) async {
     var text = source.exploreUrl.trim();
-    if (text.contains('@js:')) {
-      text = await jsEngine.eval(
-          text.replaceFirst('@js:', '').trim(), _ctx(source));
+    final isScript = text.startsWith('@js:') ||
+        text.startsWith('<js>') ||
+        (ruleNeedsJs(text) && !text.contains('::'));
+    if (isScript) {
+      final tagEnd = text.indexOf('</js>');
+      final script = text.startsWith('<js>')
+          ? text.substring(4, tagEnd < 0 ? null : tagEnd)
+          : text.substring(text.indexOf('@js:') + 4);
+      text = await jsEngine.eval(script.trim(), _ctx(source));
     }
     text = text.trim();
     if (text.startsWith('[')) {
@@ -161,6 +289,17 @@ class SourceService {
                     name: '${e['title'] ?? e['name'] ?? ''}',
                     url: '${e['url'] ?? ''}'
                   ))
+              .where((e) => e.name.isNotEmpty)
+              .toList();
+        }
+      } catch (_) {}
+    }
+    if (text.startsWith('{')) {
+      try {
+        final decoded = jsonDecode(text);
+        if (decoded is Map) {
+          return decoded.entries
+              .map((e) => (name: '${e.key}', url: '${e.value ?? ''}'))
               .where((e) => e.name.isNotEmpty)
               .toList();
         }
@@ -212,7 +351,7 @@ class SourceService {
     while (next.isNotEmpty && guard++ < 50 && seenUrls.add(next)) {
       final rule = await _fetchRule(source, next, 'toc');
       final r = source.ruleToc;
-      for (final node in rule.getElements(r.chapterList)) {
+      for (final node in await _getElements(source, rule, r.chapterList)) {
         Future<String> g(String x) =>
             x.isEmpty ? Future.value('') : getValue(source, node, x);
         final title = await g(r.chapterName);

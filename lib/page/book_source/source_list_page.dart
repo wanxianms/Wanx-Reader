@@ -129,7 +129,18 @@ class _SourceListPageState extends State<SourceListPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 for (final item in items.whereType<Map>())
-                  if (item['type'] == 'select')
+                  if (item['type'] == 'text' || item['type'] == 'password')
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: TextFormField(
+                        initialValue: saved['${item['name']}'] ?? '',
+                        obscureText: item['type'] == 'password',
+                        decoration:
+                            InputDecoration(labelText: '${item['name']}'),
+                        onChanged: (v) => saved['${item['name']}'] = v,
+                      ),
+                    )
+                  else if (item['type'] == 'select')
                     Padding(
                       padding: const EdgeInsets.only(bottom: 12),
                       child: DropdownButtonFormField<String>(
@@ -154,11 +165,8 @@ class _SourceListPageState extends State<SourceListPage> {
                           final action = '${item['action'] ?? ''}';
                           final script = '${source.loginUrl}\n$action';
                           try {
-                            await WebViewJsEngine(
-                                    onToast: sourceToast)
-                                .eval(
-                                    script,
-                                    JsContext(source: source));
+                            await bookSourceJsEngine.eval(
+                                script, JsContext(source: source));
                           } catch (e) {
                             sourceToast('$e');
                           }
@@ -196,6 +204,35 @@ class _SourceListPageState extends State<SourceListPage> {
     );
   }
 
+  /// Login entry: loginUrl as URL opens the in-app WebView directly;
+  /// loginUrl as JS runs webLogin()/login() through the shared engine
+  /// (java.startBrowserAwait opens the same in-app page and syncs
+  /// cookies back).
+  Future<void> _login(BookSource source) async {
+    final loginUrl = source.loginUrl.trim();
+    if (loginUrl.startsWith('http://') || loginUrl.startsWith('https://')) {
+      await openSourceLogin(context, source);
+      sourceToast('登录状态已同步');
+      return;
+    }
+    final action = loginUrl.contains('webLogin')
+        ? 'webLogin()'
+        : loginUrl.contains('login')
+            ? 'login()'
+            : '';
+    if (action.isEmpty) {
+      sourceToast('该书源没有登录入口');
+      return;
+    }
+    try {
+      await bookSourceJsEngine.eval(
+          '$loginUrl\n$action', JsContext(source: source));
+      sourceToast('登录状态已同步');
+    } catch (e) {
+      sourceToast('$e');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final body = _loading
@@ -221,6 +258,12 @@ class _SourceListPageState extends State<SourceListPage> {
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        if (s.loginUrl.trim().isNotEmpty)
+                          IconButton(
+                            icon: const Icon(Icons.login),
+                            tooltip: '登录',
+                            onPressed: () => _login(s),
+                          ),
                         if (s.loginUi.trim().isNotEmpty)
                           IconButton(
                             icon: const Icon(Icons.tune),

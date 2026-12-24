@@ -1,14 +1,54 @@
 // [book-source] Shared singletons + small widgets for book source pages.
 import 'package:anx_reader/book_source/book_source.dart';
 import 'package:anx_reader/book_source/engine/webview_js_engine.dart';
+import 'package:anx_reader/main.dart' show navigatorKey;
+import 'package:anx_reader/page/book_source/source_login_page.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:flutter/material.dart';
 
 final bookSourceDao = BookSourceDao();
 
-final bookSourceService = SourceService(
-  jsEngine: WebViewJsEngine(onToast: (m) => AnxToast.show(m)),
+final _bookSourceHttp = SourceHttp();
+
+/// Shared JS engine. java.startBrowserAwait/startBrowser open the
+/// in-app WebView login page (cookies sync back into [_bookSourceHttp])
+/// instead of an external browser.
+final bookSourceJsEngine = WebViewJsEngine(
+  onToast: (m) => AnxToast.show(m),
+  http: _bookSourceHttp,
+  onStartBrowser: (url, title) async {
+    final context = navigatorKey.currentContext;
+    if (context == null) return;
+    await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => SourceLoginPage(
+          url: url,
+          title: title,
+          http: _bookSourceHttp,
+        ),
+      ),
+    );
+  },
 );
+
+final bookSourceService = SourceService(
+  http: _bookSourceHttp,
+  // Share one SourceHttp so java.ajax uses the same cookie jar/throttle.
+  jsEngine: bookSourceJsEngine,
+);
+
+/// Open the in-app login page for [source] directly (loginUrl is a URL).
+Future<void> openSourceLogin(BuildContext context, BookSource source) async {
+  await Navigator.of(context).push<bool>(
+    MaterialPageRoute(
+      builder: (_) => SourceLoginPage(
+        url: source.loginUrl.trim(),
+        source: source,
+        http: _bookSourceHttp,
+      ),
+    ),
+  );
+}
 
 void sourceToast(String message) => AnxToast.show(message);
 

@@ -40,6 +40,46 @@ class AnalyzeRule {
 
   bool get isJson => _json != null || _jsonNode != null;
 
+  /// Wrap a decoded JSON node (e.g. one element of a @js bookList result)
+  /// as a rule context for child field rules.
+  factory AnalyzeRule.fromJsonNode(dynamic node, {String baseUrl = ''}) {
+    return AnalyzeRule._node(
+      content: node is String ? node : jsonEncode(node),
+      baseUrl: baseUrl,
+      json: node,
+      jsonNode: node,
+    );
+  }
+
+  /// This node's own content as passed to @js scripts as `result` when the
+  /// rule has no base part: JSON node encoded, element outer HTML, else the
+  /// raw page content (root node, unchanged from before).
+  String get nodeContent {
+    if (_jsonNode != null) {
+      return _jsonNode is String ? _jsonNode as String : jsonEncode(_jsonNode);
+    }
+    if (_element != null) return _element!.outerHtml;
+    return content;
+  }
+
+  /// Evaluate [rule] as the `result` input for a @js script. Like
+  /// [getString], except a JSONPath matching objects/arrays (or several
+  /// values) yields JSON text instead of Dart's Map/List toString, so
+  /// scripts can JSON.parse(result). Scalar matches are unchanged.
+  String getJsResult(String rule) {
+    final r = rule.trim();
+    if (isJson && (r.startsWith('\$.') || r.startsWith('\$[') || r == '\$')) {
+      final values = _jsonPath(r);
+      if (values.isEmpty) return '';
+      if (values.length == 1) {
+        final v = values.first;
+        return (v is Map || v is List) ? jsonEncode(v) : '${v ?? ''}';
+      }
+      return jsonEncode(values);
+    }
+    return getString(r);
+  }
+
   String getString(String rule) {
     final list = getStringList(rule);
     return list.isEmpty ? '' : list.first;
