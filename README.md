@@ -4,7 +4,9 @@
 
 **Wanx Reader** 就是在 [Anx Reader](https://github.com/Anxcye/anx-reader) 的基础上添加了 Legado 小说书源功能的安卓阅读器，书源功能参考 [Legado with MD3](https://github.com/HapeLee/legado-with-MD3)。
 
-导入书源后可以找书、发现、看目录，并把整本下载为 EPUB 入书架，继续使用原有的阅读、笔记、AI、统计与 WebDAV 同步功能。找书和本地阅读在同一个应用里完成，不用来回切换。
+Anx Reader 本身是一款本地电子书阅读器，支持 EPUB、FB2、MOBI、AZW3、TXT、PDF，带笔记高亮、AI 助手、阅读统计、TTS 朗读、翻译与 WebDAV 同步，但没有在线找书功能。Wanx Reader 在此基础上补上了这一块：导入 Legado 书源后，可以在应用内搜索找书、按分类发现、查看书籍详情与目录，并把整本下载为 EPUB 入书架。
+
+下载入书架的书与本地书完全一致，继续使用原有的阅读排版、笔记、AI、统计与同步功能。找书、下载、阅读在同一个应用里完成，不用再在多个软件之间来回切换、导入导出。
 
 ---
 
