@@ -1,5 +1,6 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/page/book_source/source_list_page.dart';
 import 'package:anx_reader/page/settings_page/ai.dart';
 import 'package:anx_reader/page/settings_page/advanced.dart';
 import 'package:anx_reader/page/settings_page/appearance.dart';
@@ -195,6 +196,21 @@ class _SubMoreSettingsState extends State<SubMoreSettings> {
                       );
                     },
                   ),
+                ListTile(
+                  leading: Icon(Icons.rss_feed,
+                      color: Theme.of(context).colorScheme.primary),
+                  title: const Text('书源管理'),
+                  subtitle: const Text('导入/启用 Legado 小说书源'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      CupertinoPageRoute(
+                        builder: (context) => const SourceListPage(),
+                      ),
+                    );
+                  },
+                ),
                 const About(leadingColor: true),
               ];
 

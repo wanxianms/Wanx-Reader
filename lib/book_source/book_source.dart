@@ -4,6 +4,7 @@ export 'models/source_book.dart';
 export 'engine/analyze_url.dart';
 export 'engine/analyze_rule.dart';
 export 'engine/js_engine.dart';
+export 'engine/webview_js_engine.dart';
 export 'network/source_http.dart';
 export 'service/source_service.dart';
 export 'epub/epub_builder.dart';

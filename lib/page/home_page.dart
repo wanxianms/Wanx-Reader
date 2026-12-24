@@ -6,6 +6,7 @@ import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/page/home_page/ai_page.dart';
 import 'package:anx_reader/service/initialization_check.dart';
+import 'package:anx_reader/page/book_source/book_source_home_page.dart';
 import 'package:anx_reader/page/home_page/bookshelf_page.dart';
 import 'package:anx_reader/page/home_page/notes_page.dart';
 import 'package:anx_reader/page/home_page/settings_page.dart';
@@ -136,6 +137,11 @@ class _HomePageState extends ConsumerState<HomePage> {
         'label': L10n.of(context).navBarBookshelf,
         'identifier': 'bookshelf'
       },
+      {
+        'icon': Icons.travel_explore,
+        'label': '书源',
+        'identifier': 'book_source'
+      },
       if (Prefs().bottomNavigatorShowStatistics)
         {
           'icon': Icons.show_chart,
@@ -175,6 +181,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     ) {
       final page = [
         BookshelfPage(controller: controller),
+        const BookSourceHomePage(),
         if (Prefs().bottomNavigatorShowStatistics)
           StatisticPage(controller: controller),
         if (Prefs().bottomNavigatorShowAI && EnvVar.enableAIFeature)

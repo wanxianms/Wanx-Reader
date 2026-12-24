@@ -6,11 +6,12 @@ class AnalyzedUrl {
   final String url, method, charset;
   final Map<String, String> headers;
   final String? body;
+  final String? bodyJs;
   final bool webView, needsJs;
   final String? jsScript;
   const AnalyzedUrl({
     required this.url, this.method = 'GET', this.headers = const {},
-    this.body, this.charset = 'utf-8', this.webView = false,
+    this.body, this.bodyJs, this.charset = 'utf-8', this.webView = false,
     this.needsJs = false, this.jsScript,
   });
 }
@@ -43,7 +44,8 @@ class AnalyzeUrl {
                 decoded.containsKey('body') ||
                 decoded.containsKey('headers') ||
                 decoded.containsKey('charset') ||
-                decoded.containsKey('webView'))) {
+                decoded.containsKey('webView') ||
+                decoded.containsKey('bodyJs'))) {
           options = decoded;
           text = text.substring(0, optMatch.start).trim();
         }
@@ -81,6 +83,7 @@ class AnalyzeUrl {
       body: options['body'] == null
           ? null
           : fill(options['body'].toString(), encodeKey: false),
+      bodyJs: options['bodyJs']?.toString(),
       charset: options['charset']?.toString() ?? 'utf-8',
       webView: options['webView'] == true,
       needsJs: js != null,
