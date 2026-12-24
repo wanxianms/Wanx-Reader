@@ -169,7 +169,7 @@ Future<void> openAboutDialog() async {
                   title: Text(L10n.of(context).aboutPrivacyPolicy),
                   onTap: () async {
                     launchUrl(
-                      Uri.parse('https://anx.anxcye.com/privacy'),
+                      Uri.parse('https://github.com/wanxianms/Wanx-Reader'),
                       mode: LaunchMode.externalApplication,
                     );
                   },
@@ -178,7 +178,7 @@ Future<void> openAboutDialog() async {
                   title: Text(L10n.of(context).aboutTermsOfUse),
                   onTap: () async {
                     launchUrl(
-                      Uri.parse('https://anx.anxcye.com/terms'),
+                      Uri.parse('https://github.com/wanxianms/Wanx-Reader'),
                       mode: LaunchMode.externalApplication,
                     );
                   },
@@ -187,7 +187,7 @@ Future<void> openAboutDialog() async {
                   title: Text(L10n.of(context).aboutHelp),
                   onTap: () async {
                     launchUrl(
-                      Uri.parse('https://anx.anxcye.com/docs'),
+                      Uri.parse('https://github.com/wanxianms/Wanx-Reader'),
                       mode: LaunchMode.externalApplication,
                     );
                   },
@@ -213,7 +213,7 @@ Future<void> openAboutDialog() async {
                             IonIcons.earth,
                             color: Theme.of(context).colorScheme.secondary,
                           ),
-                          url: 'https://anx.anxcye.com',
+                          url: 'https://github.com/wanxianms/Wanx-Reader',
                           mode: LaunchMode.externalApplication),
                       linkIcon(
                           icon: Icon(

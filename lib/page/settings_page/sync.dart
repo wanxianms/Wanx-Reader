@@ -66,7 +66,7 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
                 child: GestureDetector(
                   onTap: () async {
                     if (!await launchUrl(
-                        Uri.parse('https://anx.anxcye.com/docs/sync/webdav'),
+                        Uri.parse('https://github.com/wanxianms/Wanx-Reader'),
                         mode: LaunchMode.externalApplication)) {
                       AnxToast.show(L10n.of(context).commonFailed);
                     }
@@ -236,7 +236,7 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
 
     try {
       if (hasPendingStorageMigration) {
-        throw StateError('Restart Anx Reader to finish moving its storage');
+        throw StateError('Restart Wanx Reader to finish moving its storage');
       }
       await (await backupRestoreForStorage()).queue(zipFile);
       if (!mounted) return;

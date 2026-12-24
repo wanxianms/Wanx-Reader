@@ -89,7 +89,7 @@ class WebdavClient extends SyncClientBase {
       localProbe = await (await getAnxTempDir()).createTemp('webdav-test-');
       final localTestFile = io.File('${localProbe.path}/upload.txt');
       final downloadTestFile = io.File('${localProbe.path}/download.txt');
-      final testContent = 'Anx Reader WebDAV Test\n'
+      final testContent = 'Wanx Reader WebDAV Test\n'
           'Test Time: ${DateTime.now()}\n'
           'Platform: ${AnxPlatform.type.name}\n'
           'Probe: $testDir\n';

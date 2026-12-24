@@ -23,7 +23,7 @@ class StorageMigrationRequest {
   final String source;
   final String destination;
   final String id;
-  String get libraryPath => p.join(destination, 'Anx Reader Library $id');
+  String get libraryPath => p.join(destination, 'Wanx Reader Library $id');
 
   static Future<StorageMigrationRequest> create(
     String source,
@@ -79,7 +79,7 @@ bool get hasPendingStorageMigration => Prefs().prefs.containsKey(_pendingKey);
 Future<void> queueStorageMigration(String source, String destination) async {
   if (hasPendingStorageMigration) return;
   if (await hasQueuedBackupRestore(storageContainerForLibraryPath(source))) {
-    throw StateError('Restart Anx Reader to finish the queued backup import');
+    throw StateError('Restart Wanx Reader to finish the queued backup import');
   }
   final request = await StorageMigrationRequest.create(source, destination);
   if (!await Prefs().prefs.setString(_pendingKey, request.encode())) {
@@ -301,7 +301,7 @@ Future<void> _validateDatabase(String path) async {
     ))
         .map((row) => row['name']);
     if (!_requiredTables.every(tables.contains)) {
-      throw StateError('The copied database is not an Anx Reader library');
+      throw StateError('The copied database is not an Wanx Reader library');
     }
   } finally {
     await db.close();

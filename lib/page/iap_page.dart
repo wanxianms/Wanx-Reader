@@ -137,7 +137,7 @@ class IAPPage extends ConsumerWidget {
                         child: Text(L10n.of(context).aboutPrivacyPolicy),
                         onPressed: () async {
                           launchUrl(
-                            Uri.parse('https://anx.anxcye.com/privacy.html'),
+                            Uri.parse('https://github.com/wanxianms/Wanx-Reader'),
                             mode: LaunchMode.externalApplication,
                           );
                         },
@@ -146,7 +146,7 @@ class IAPPage extends ConsumerWidget {
                         child: Text(L10n.of(context).aboutTermsOfUse),
                         onPressed: () async {
                           launchUrl(
-                            Uri.parse('https://anx.anxcye.com/terms.html'),
+                            Uri.parse('https://github.com/wanxianms/Wanx-Reader'),
                             mode: LaunchMode.externalApplication,
                           );
                         },

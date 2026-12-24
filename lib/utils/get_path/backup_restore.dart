@@ -129,7 +129,7 @@ class BackupRestore {
       final root = _restoreRoot(container);
       await _withLock(root, () async {
         if ((await _scan(root)).pending.isNotEmpty) {
-          throw StateError('Restart Anx Reader to finish the queued import');
+          throw StateError('Restart Wanx Reader to finish the queued import');
         }
         final stage = await root.createTemp('library-');
         var ready = false;
@@ -279,7 +279,7 @@ class BackupRestore {
       if (schemaVersion != databaseVersion) {
         throw FormatException(
             'Backup database version $schemaVersion does not match $databaseVersion. '
-            'Restore using a compatible Anx Reader version, then upgrade and export again.');
+            'Restore using a compatible Wanx Reader version, then upgrade and export again.');
       }
       final tables = (await db
               .rawQuery("SELECT name FROM sqlite_master WHERE type = 'table'"))
@@ -288,7 +288,7 @@ class BackupRestore {
       if (!tables.containsAll(
           ['tb_books', 'tb_notes', 'tb_groups', 'tb_reading_time'])) {
         throw const FormatException(
-            'This database is not an Anx Reader library');
+            'This database is not an Wanx Reader library');
       }
       if (normalize) {
         // Older exports sometimes included a WAL file. Let SQLite replay it
