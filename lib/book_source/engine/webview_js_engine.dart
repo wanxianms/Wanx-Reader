@@ -10,6 +10,10 @@
 //   cookie.getCookie/setCookie, cache.get/put, book/chapter variables,
 //   persisted per source in SharedPreferences. Unknown java/source/etc.
 //   members fall back to a no-op function instead of undefined errors.
+//   jsLib + script run in one scope object (`with` + bound functions):
+//   inside jsLib functions `this` is that scope, so `this.java`,
+//   `const {java, cache} = this` and `this.<jsLibFunction>` all work
+//   (top-level function declarations alone never land on window).
 import 'dart:async';
 import 'dart:convert';
 
@@ -351,6 +355,51 @@ class WebViewJsEngine implements JsEngine {
     required Set<String> browserDone,
   }) {
     final loginJson = jsonEncode(loginInfo);
+    // Names declared by jsLib (top-level function/var/let/const) so the
+    // wrapper can bind them onto the scope object: jsLib functions call
+    // siblings via `this.xxx`, which only works if xxx is a property of
+    // the `this` they run with. Reserved/dangerous names are skipped so
+    // bindings and window built-ins are never clobbered; a name that
+    // turns out to be nested-only just fails its guarded lookup in JS.
+    const reserved = {
+      'java', 'source', 'cache', 'cookie', 'book', 'chapter', 'org',
+      'Packages', 'infoMap', 'result', 'baseUrl', 'src', 'key', 'page',
+      'window', 'self', 'globalThis', 'document', 'location', 'navigator',
+      'history', 'localStorage', 'sessionStorage', 'name', 'length',
+      'event', 'top', 'parent', 'frames', 'closed', 'status', 'origin',
+      'console', 'eval', 'undefined', 'NaN', 'Infinity', 'alert', 'open',
+      'close', 'print', 'fetch', 'setTimeout', 'setInterval',
+      'clearTimeout', 'clearInterval', 'parseInt', 'parseFloat', 'isNaN',
+      'encodeURIComponent', 'decodeURIComponent', 'JSON', 'Math', 'Date',
+      'Object', 'Array', 'String', 'Number', 'Boolean', 'Promise',
+      'Error', 'RegExp', 'Map', 'Set', 'Symbol', 'Proxy', 'Reflect',
+      'DOMParser', 'toString', 'valueOf', 'hasOwnProperty', 'constructor',
+    };
+    List<String> declaredNames(RegExp re) {
+      final out = <String>[];
+      for (final m in re.allMatches(context.source.jsLib)) {
+        final name = m.group(1)!;
+        if (!reserved.contains(name) &&
+            !name.startsWith('__') &&
+            !out.contains(name)) {
+          out.add(name);
+        }
+      }
+      return out;
+    }
+
+    final libFuncNames = declaredNames(RegExp(
+        r'(?:^|[;\n{}])\s*(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)',
+        multiLine: true));
+    final libVarNames = declaredNames(RegExp(
+            r'(?:^|[;\n{}])\s*(?:var|let|const)\s+([A-Za-z_$][\w$]*)',
+            multiLine: true))
+        .where((n) => !libFuncNames.contains(n))
+        .toList();
+    // `this.xxx = ...` at jsLib top level lands on window (the IIFE's
+    // this); copy those onto the scope after jsLib runs.
+    final libThisNames =
+        declaredNames(RegExp(r'this\.([A-Za-z_$][\w$]*)\s*=(?![=>])'));
     // Cookie snapshot: live jar merged under JS-set cookies.
     final cookieSnapshot = <String, String>{...http.allCookieStrings()};
     final storedCookies = store['cookie'];
@@ -792,21 +841,74 @@ class WebViewJsEngine implements JsEngine {
   var __g = (typeof window !== 'undefined') ? window : this;
   [['java', java], ['source', source], ['cookie', cookie], ['cache', cache],
    ['book', book], ['chapter', chapter], ['org', org], ['Packages', Packages],
-   ['infoMap', infoMap], ['result', result], ['baseUrl', baseUrl]
+   ['infoMap', infoMap], ['result', result], ['baseUrl', baseUrl],
+   ['src', src], ['key', key], ['page', page]
   ].forEach(function(pair){ try { __g[pair[0]] = pair[1]; } catch (e) {} });
+  // One scope object for jsLib + script: bindings live on it, jsLib
+  // functions are bound to it, and the script runs with it as `this`
+  // (via `with` for bare names). Null prototype so `with` lookups do
+  // not leak Object.prototype members as bare identifiers.
+  var __scope = Object.create(null);
+  __scope.java = java; __scope.source = source; __scope.cookie = cookie;
+  __scope.cache = cache; __scope.book = book; __scope.chapter = chapter;
+  __scope.org = org; __scope.Packages = Packages;
+  __scope.infoMap = infoMap; __scope.baseUrl = baseUrl; __scope.src = src;
+  __scope.key = key; __scope.page = page;
+  __scope.window = __g; __scope.self = __g; __scope.globalThis = __g;
+  Object.defineProperty(__scope, 'result', {
+    get: function(){ return result; },
+    set: function(v){ result = v; },
+    enumerable: true, configurable: true
+  });
   try {
-    ${context.source.jsLib}
-    var __script = ${jsonEncode(script)};
-    var __out;
-    try {
-      __out = eval(__script);
-    } catch (e) {
-      // Top-level `return` in the script: retry function-wrapped.
-      // (A plain /return/ test would misfire on nested callbacks.)
-      if (e instanceof SyntaxError && /\\breturn\\b/.test(__script)) {
-        __out = eval('(function(){' + __script + '})()');
-      } else {
-        throw e;
+    with (__scope) {
+      // Bind jsLib declarations onto __scope (functions bound so their
+      // `this` is __scope; values copied). Runs before jsLib too:
+      // function declarations are hoisted within this block, so even
+      // load-time calls in jsLib see bound siblings. Direct eval here
+      // inherits this block's lexical scope (jsLib const/let/function).
+      var __bindLib = function(names, toWindow){
+        names.forEach(function(n){
+          try {
+            var v = eval(n);
+            if (typeof v === 'function') {
+              __scope[n] = v.bind(__scope);
+              if (toWindow) { try { __g[n] = __scope[n]; } catch (e) {} }
+            } else if (v !== undefined) {
+              __scope[n] = v;
+            }
+          } catch (e) {}
+        });
+      };
+      __bindLib(${jsonEncode(libFuncNames)}, true);
+      __bindLib(${jsonEncode(libVarNames)}, false);
+      ${context.source.jsLib}
+      __bindLib(${jsonEncode(libFuncNames)}, true);
+      __bindLib(${jsonEncode(libVarNames)}, false);
+      ${jsonEncode(libThisNames)}.forEach(function(n){
+        try {
+          if (!(n in __scope) && __g[n] !== undefined) {
+            __scope[n] = typeof __g[n] === 'function'
+                ? __g[n].bind(__scope) : __g[n];
+          }
+        } catch (e) {}
+      });
+      var __script = ${jsonEncode(script)};
+      var __run = function(s){ with (__scope) { return eval(s); } };
+      var __out;
+      try {
+        __out = __run.call(__scope, __script);
+      } catch (e) {
+        // Top-level `return` in the script: retry function-wrapped.
+        // (A plain /return/ test would misfire on nested callbacks.)
+        if (e instanceof SyntaxError && /\\breturn\\b/.test(__script)) {
+          var __runFn = function(s){
+            with (__scope) { return eval('(function(){' + s + '})'); }
+          };
+          __out = __runFn.call(__scope, __script).call(__scope);
+        } else {
+          throw e;
+        }
       }
     }
     var __value = __out == null ? ''

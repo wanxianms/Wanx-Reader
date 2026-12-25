@@ -19,6 +19,7 @@ class SourceHttp {
   final Dio _dio;
   final Duration minInterval;
   final Map<String, DateTime> _lastByHost = {};
+  final Map<String, Future<void>> _throttleChains = {};
   final Map<String, Map<String, String>> _cookiesByHost = {};
 
   /// Hosts whose cookies came from an in-app WebView login; those are
@@ -84,14 +85,21 @@ class SourceHttp {
       'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36';
 
-  Future<void> _throttle(String url) async {
+  /// Per-host start throttling, chained so concurrent downloads
+  /// stagger request starts by [minInterval] while still overlapping.
+  Future<void> _throttle(String url) {
     final host = Uri.tryParse(url)?.host ?? '';
-    final last = _lastByHost[host];
-    if (last != null) {
-      final wait = minInterval - DateTime.now().difference(last);
-      if (wait > Duration.zero) await Future.delayed(wait);
-    }
-    _lastByHost[host] = DateTime.now();
+    final prev = _throttleChains[host] ?? Future<void>.value();
+    final run = prev.then((_) async {
+      final last = _lastByHost[host];
+      if (last != null) {
+        final wait = minInterval - DateTime.now().difference(last);
+        if (wait > Duration.zero) await Future.delayed(wait);
+      }
+      _lastByHost[host] = DateTime.now();
+    });
+    _throttleChains[host] = run.catchError((_) {});
+    return run;
   }
 
   Future<SourceResponse> fetch(

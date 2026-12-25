@@ -1,13 +1,9 @@
 // [book-source] Book detail + toc + download into bookshelf (EPUB import).
-import 'dart:io';
-
 import 'package:anx_reader/book_source/book_source.dart';
 import 'package:anx_reader/page/book_source/book_source_scope.dart';
-import 'package:anx_reader/service/book.dart';
+import 'package:anx_reader/page/book_source/download_manager.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 
 class SourceBookDetailPage extends ConsumerStatefulWidget {
   const SourceBookDetailPage(
@@ -26,9 +22,6 @@ class _SourceBookDetailPageState
   List<SourceChapter> _chapters = [];
   String? _error;
   bool _loading = true;
-  bool _downloading = false;
-  int _done = 0;
-  int _failed = 0;
 
   @override
   void initState() {
@@ -57,73 +50,19 @@ class _SourceBookDetailPageState
     }
   }
 
-  Future<void> _download() async {
+  void _download() {
     final info = _info;
-    if (info == null || _chapters.isEmpty || _downloading) return;
-    setState(() {
-      _downloading = true;
-      _done = 0;
-      _failed = 0;
-    });
-    final downloaded = <DownloadedChapter>[];
-    try {
-      for (final chapter in _chapters) {
-        if (chapter.isVolume || chapter.url.isEmpty) {
-          downloaded.add(DownloadedChapter(title: chapter.title, content: ''));
-          continue;
-        }
-        var text = await bookSourceDao.getChapter(
-            widget.source.bookSourceUrl, chapter.url);
-        if (text == null) {
-          try {
-            text = await bookSourceService.content(widget.source, chapter.url);
-            await bookSourceDao.putChapter(widget.source.bookSourceUrl,
-                chapter.url, chapter.title, text);
-          } catch (_) {
-            _failed++;
-            text = '（本章下载失败）';
-          }
-        }
-        downloaded.add(DownloadedChapter(title: chapter.title, content: text));
-        if (!mounted) return;
-        setState(() => _done++);
-      }
-      final bytes = EpubBuilder.build(
-        name: info.name.isEmpty ? widget.book.name : info.name,
-        author: info.author.isEmpty ? widget.book.author : info.author,
-        intro: info.intro.isEmpty ? widget.book.intro : info.intro,
-        sourceUrl: widget.source.bookSourceUrl,
-        bookUrl: widget.book.bookUrl,
-        chapters: downloaded,
-      );
-      final dir = await getApplicationDocumentsDirectory();
-      final safeName = (info.name.isEmpty ? widget.book.name : info.name)
-          .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
-      final file = File(p.join(dir.path, '$safeName.epub'));
-      await file.writeAsBytes(bytes, flush: true);
-      await bookSourceDao.upsertSourceBook(
-        sourceUrl: widget.source.bookSourceUrl,
-        bookUrl: widget.book.bookUrl,
-        tocUrl: info.tocUrl,
-        name: info.name,
-        author: info.author,
-        coverUrl:
-            info.coverUrl.isNotEmpty ? info.coverUrl : widget.book.coverUrl,
-        downloadedChapters: downloaded.length,
-        totalChapters: _chapters.length,
-        epubPath: file.path,
-      );
-      if (!mounted) return;
-      // Existing import pipeline (copies into library, deletes the file).
-      await importBook(file, ref);
-      sourceToast(_failed == 0
-          ? '已下载并加入书架'
-          : '已加入书架，$_failed 章下载失败');
-    } catch (e) {
-      sourceToast('下载失败：$e');
-    } finally {
-      if (mounted) setState(() => _downloading = false);
-    }
+    if (info == null || _chapters.isEmpty) return;
+    // Global task: keeps downloading after leaving this page.
+    bookDownloadManager.start(
+      source: widget.source,
+      book: widget.book,
+      info: info,
+      chapters: _chapters,
+      container: ProviderScope.containerOf(context, listen: false),
+    );
+    setState(() {});
+    sourceToast('已开始下载，返回上一页也会继续');
   }
 
   /// Detail cover first; fall back to the search/explore cover when the
@@ -211,23 +150,49 @@ class _SourceBookDetailPageState
                       ),
                     Padding(
                       padding: const EdgeInsets.all(16),
-                      child: _downloading
-                          ? Column(
-                              children: [
-                                LinearProgressIndicator(
-                                    value: _chapters.isEmpty
-                                        ? null
-                                        : _done / _chapters.length),
-                                const SizedBox(height: 8),
-                                Text('下载中 $_done/${_chapters.length}'
-                                    '${_failed > 0 ? '，失败 $_failed' : ''}'),
-                              ],
-                            )
-                          : FilledButton.icon(
-                              onPressed: _chapters.isEmpty ? null : _download,
-                              icon: const Icon(Icons.download),
-                              label: Text('下载全本入书架（${_chapters.length} 章）'),
-                            ),
+                      child: Builder(builder: (context) {
+                        final task = bookDownloadManager.taskFor(
+                            widget.source.bookSourceUrl, widget.book.bookUrl);
+                        if (task == null || !task.running) {
+                          return Column(
+                            children: [
+                              FilledButton.icon(
+                                onPressed:
+                                    _chapters.isEmpty ? null : _download,
+                                icon: const Icon(Icons.download),
+                                label:
+                                    Text('下载全本入书架（${_chapters.length} 章）'),
+                              ),
+                              if (task != null && task.finished)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 8),
+                                  child: Text(task.failed == 0
+                                      ? '已下载并加入书架'
+                                      : '已加入书架，${task.failed} 章下载失败'),
+                                ),
+                              if (task != null && task.error != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 8),
+                                  child: Text('下载失败：${task.error}'),
+                                ),
+                            ],
+                          );
+                        }
+                        return ListenableBuilder(
+                          listenable: task,
+                          builder: (context, _) => Column(
+                            children: [
+                              LinearProgressIndicator(
+                                  value:
+                                      task.total == 0 ? null : task.progress),
+                              const SizedBox(height: 8),
+                              Text('下载中 ${task.done}/${task.total}'
+                                  '${task.failed > 0 ? '，失败 ${task.failed}' : ''}'
+                                  '（返回上一页也会继续）'),
+                            ],
+                          ),
+                        );
+                      }),
                     ),
                     const Divider(height: 1),
                     Expanded(
