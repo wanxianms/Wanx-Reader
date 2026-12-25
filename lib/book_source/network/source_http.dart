@@ -71,7 +71,8 @@ class SourceHttp {
   SourceHttp({Dio? dio, this.minInterval = const Duration(milliseconds: 300)})
       : _dio = dio ??
             Dio(BaseOptions(
-              connectTimeout: const Duration(seconds: 10),
+              connectTimeout: const Duration(seconds: 15),
+              sendTimeout: const Duration(seconds: 15),
               receiveTimeout: const Duration(seconds: 20),
               followRedirects: true,
               maxRedirects: 5,
@@ -97,11 +98,14 @@ class SourceHttp {
     BookSource source,
     AnalyzedUrl target, {
     CancelToken? cancelToken,
-    int retries = 2,
+    int retries = 3,
   }) async {
     await _ensureCookiesLoaded();
     final headers = <String, String>{
       'User-Agent': defaultUa,
+      'Accept': '*/*',
+      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+      'Connection': 'keep-alive',
       ...source.headerMap,
       ...target.headers,
     };
@@ -135,9 +139,16 @@ class SourceHttp {
         lastError = e;
         if (e is DioException && CancelToken.isCancel(e)) rethrow;
         if (attempt < retries) {
-          await Future.delayed(Duration(milliseconds: 500 * (attempt + 1)));
+          await Future.delayed(Duration(milliseconds: 600 * (1 << attempt)));
         }
       }
+    }
+    final msg = '$lastError';
+    if (msg.contains('HandshakeException') ||
+        msg.contains('Connection terminated') ||
+        msg.contains('SocketException') ||
+        msg.contains('connection')) {
+      throw Exception('网络连接失败(${source.bookSourceName})，握手被中断，请重试');
     }
     throw Exception('请求失败(${source.bookSourceName}): $lastError');
   }
