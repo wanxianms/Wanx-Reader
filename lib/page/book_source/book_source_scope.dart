@@ -14,6 +14,9 @@ Future<void> Function(Map<String, dynamic> action)? bookSourceActionHandler;
 
 final _bookSourceHttp = SourceHttp();
 
+/// Shared HTTP client (same cookie jar/throttle), e.g. for cover fetch.
+final bookSourceHttp = _bookSourceHttp;
+
 /// Shared JS engine. java.startBrowserAwait/startBrowser open the
 /// in-app WebView login page (cookies sync back into [_bookSourceHttp])
 /// instead of an external browser.

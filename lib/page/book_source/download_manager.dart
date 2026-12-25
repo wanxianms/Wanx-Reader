@@ -5,8 +5,10 @@
 // JS rule evaluation stays serialized inside WebViewJsEngine's queue;
 // HTTP fetches overlap (per-host start throttling in SourceHttp).
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:anx_reader/book_source/book_source.dart';
 import 'package:anx_reader/page/book_source/book_source_scope.dart';
@@ -107,8 +109,11 @@ class BookDownloadManager {
         }
       }
 
+      // Fetch the cover alongside chapters; failure never blocks.
+      final coverFuture = _fetchCover(source, book, info);
       await Future.wait(List.generate(
           min(concurrency, max(1, chapters.length)), (_) => worker()));
+      final cover = await coverFuture;
 
       final downloaded = [
         for (var i = 0; i < chapters.length; i++)
@@ -122,6 +127,8 @@ class BookDownloadManager {
         sourceUrl: source.bookSourceUrl,
         bookUrl: book.bookUrl,
         chapters: downloaded,
+        coverBytes: cover?.$1,
+        coverExt: cover?.$2 ?? 'jpg',
       );
       final dir = await getApplicationDocumentsDirectory();
       final safeName =
@@ -155,6 +162,60 @@ class BookDownloadManager {
       task.running = false;
       task._tick(force: true);
     }
+  }
+
+  /// Download the cover image to embed in the EPUB. Tries the detail
+  /// cover first, then the search/explore cover. Any failure returns
+  /// null so the book still downloads without a cover.
+  Future<(Uint8List, String)?> _fetchCover(
+      BookSource source, SearchBook book, SourceBookInfo info) async {
+    final candidates = <String>{
+      if (info.coverUrl.trim().isNotEmpty) info.coverUrl.trim(),
+      if (book.coverUrl.trim().isNotEmpty) book.coverUrl.trim(),
+    };
+    for (var url in candidates) {
+      try {
+        // Legado cover URLs may carry ,{...} request options; drop them.
+        final optIndex = url.indexOf(',{');
+        if (optIndex > 0) url = url.substring(0, optIndex);
+        Uint8List bytes;
+        if (url.startsWith('data:')) {
+          final comma = url.indexOf(',');
+          if (comma < 0) continue;
+          bytes = base64Decode(url.substring(comma + 1));
+        } else {
+          if (!url.startsWith('http://') && !url.startsWith('https://')) {
+            continue;
+          }
+          final resp = await bookSourceHttp.fetch(
+            source,
+            AnalyzedUrl(url: url, headers: {'Referer': book.bookUrl}),
+            retries: 1,
+          );
+          if (resp.status < 200 || resp.status >= 300) continue;
+          bytes = resp.bytes;
+        }
+        final ext = _imageExt(bytes);
+        if (ext != null && bytes.length > 100) return (bytes, ext);
+      } catch (_) {
+        // Try the next candidate / give up silently.
+      }
+    }
+    return null;
+  }
+
+  static String? _imageExt(Uint8List b) {
+    if (b.length < 12) return null;
+    if (b[0] == 0xFF && b[1] == 0xD8) return 'jpg';
+    if (b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) {
+      return 'png';
+    }
+    if (b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46) return 'gif';
+    if (b[0] == 0x52 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x46 &&
+        b[8] == 0x57 && b[9] == 0x45 && b[10] == 0x42 && b[11] == 0x50) {
+      return 'webp';
+    }
+    return null;
   }
 
   Future<DownloadedChapter> _fetchChapter(

@@ -77,7 +77,7 @@ $paragraphs
   <manifest>
     <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
     <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
-    ${hasCover ? '<item id="cover-image" href="cover.$coverExt" media-type="image/${coverExt == 'png' ? 'png' : 'jpeg'}"/>' : ''}
+    ${hasCover ? '<item id="cover-image" href="cover.$coverExt" media-type="image/${coverExt == 'png' ? 'png' : coverExt == 'webp' ? 'webp' : coverExt == 'gif' ? 'gif' : 'jpeg'}" properties="cover-image"/>' : ''}
     $manifest
   </manifest>
   <spine toc="ncx">
