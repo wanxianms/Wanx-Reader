@@ -1,5 +1,8 @@
 # Wanx Reader
 
+> ⚠️ **本项目已停止维护**，后续将进行 V2 版本的开发和维护，新仓库：[Wanx-Reader-V2](https://github.com/wanxianms/Wanx-Reader-V2)
+
+
 ## 📖 介绍
 
 **Wanx Reader** 就是在 [Anx Reader](https://github.com/Anxcye/anx-reader) 的基础上添加了 Legado 小说书源功能的安卓阅读器，书源功能参考 [Legado with MD3](https://github.com/HapeLee/legado-with-MD3)。
