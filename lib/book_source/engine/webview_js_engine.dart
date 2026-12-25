@@ -166,7 +166,12 @@ class WebViewJsEngine implements JsEngine {
       final raw = await controller
           .evaluateJavascript(source: wrapped)
           .timeout(const Duration(seconds: 30));
-      if (raw == null) return '';
+      if (raw == null) {
+        // Wrapper always returns a JSON string; null means the JS threw
+        // outside its try/catch (or a syntax error). Surface it instead
+        // of silently returning '' (which blanked the explore page).
+        throw const JsNotSupported('JS 执行无返回值（脚本可能报错）');
+      }
       var text = raw.toString();
       // Android may return the JS string JSON-quoted.
       if (text.startsWith('"') && text.endsWith('"')) {
@@ -179,7 +184,12 @@ class WebViewJsEngine implements JsEngine {
         final d = jsonDecode(text);
         if (d is Map) decoded = d;
       } catch (_) {}
-      if (decoded == null) return text;
+      if (decoded == null) {
+        // Android returns "null" when the JS throws; the wrapper's own
+        // result is always a JSON object, so anything else is a failure.
+        throw JsNotSupported(
+            'JS 执行失败（无有效返回值）: ${text.length > 80 ? text.substring(0, 80) : text}');
+      }
 
       // Persist variable/cookie writes from this pass, even when the
       // script then aborted on an ajax miss or an error.
@@ -694,6 +704,13 @@ class WebViewJsEngine implements JsEngine {
   };
   java.getString = function(rule){
     var r = String(rule || '').trim();
+    if (r.indexOf('##') >= 0) {
+      var p = r.split('##'), v = java.getString(p[0]);
+      for (var i = 1; i < p.length; i += 2) {
+        try { v = v.replace(new RegExp(p[i], 'g'), p[i + 1] || ''); } catch (e) {}
+      }
+      return v;
+    }
     if (r.indexOf('\$.')===0 || r.indexOf('\$[')===0) {
       try {
         var data = typeof result === 'string' ? JSON.parse(result) : result;
@@ -720,6 +737,19 @@ class WebViewJsEngine implements JsEngine {
   };
   java.getStringList = function(rule){
     var r = String(rule || '');
+    if (r.indexOf('##') >= 0) {
+      var p = r.split('##');
+      return java.getStringList(p[0]).map(function(v){
+        for (var i = 1; i < p.length; i += 2) {
+          try { v = v.replace(new RegExp(p[i], 'g'), p[i + 1] || ''); } catch (e) {}
+        }
+        return v;
+      });
+    }
+    var rt = r.trim();
+    if (rt.indexOf('\$.') === 0 || rt.indexOf('\$[') === 0) {
+      return [java.getString(rt)];
+    }
     var els = java.getElements(r.replace(/@text\$|@html\$|@href\$|@src\$/,''));
     return els.map(function(e){ return /@href\$/.test(r)?e.attr('href'):/@src\$/.test(r)?e.attr('src'):/@html\$/.test(r)?e.html():e.text(); });
   };
@@ -755,11 +785,15 @@ class WebViewJsEngine implements JsEngine {
   cache.getFile = function(){ return ''; };
   cookie.setWebCookie = function(url, c){ java.setCookie(url, c); };
   cookie.getKey = function(url){ return java.getCookie(url); };
-  // Expose globals so `const {java, cache} = this` and bare references work
+  // Expose globals so `const {java, cache} = this` and bare references work.
+  // Each assignment is guarded: some WebView window properties may be
+  // read-only, and one failing must not kill the whole script (this code
+  // runs outside the try below, so a throw here returns null to Dart).
   var __g = (typeof window !== 'undefined') ? window : this;
-  __g.java = java; __g.source = source; __g.cookie = cookie; __g.cache = cache;
-  __g.book = book; __g.chapter = chapter; __g.org = org; __g.Packages = Packages;
-  __g.infoMap = infoMap; __g.result = result; __g.baseUrl = baseUrl;
+  [['java', java], ['source', source], ['cookie', cookie], ['cache', cache],
+   ['book', book], ['chapter', chapter], ['org', org], ['Packages', Packages],
+   ['infoMap', infoMap], ['result', result], ['baseUrl', baseUrl]
+  ].forEach(function(pair){ try { __g[pair[0]] = pair[1]; } catch (e) {} });
   try {
     ${context.source.jsLib}
     var __script = ${jsonEncode(script)};

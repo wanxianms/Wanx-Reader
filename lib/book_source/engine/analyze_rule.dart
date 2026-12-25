@@ -98,9 +98,12 @@ class AnalyzeRule {
     if (hashIdx >= 0) {
       main = rule.substring(0, hashIdx);
       final parts = rule.substring(hashIdx + 2).split('##');
-      for (var i = 0; i + 1 < parts.length; i += 2) {
+      // Replacement may be omitted (##regex, e.g. 番茄 $.title##</?em>):
+      // then it defaults to empty instead of dropping the purification.
+      for (var i = 0; i < parts.length; i += 2) {
         try {
-          purify.add((RegExp(parts[i]), parts[i + 1]));
+          purify.add(
+              (RegExp(parts[i]), i + 1 < parts.length ? parts[i + 1] : ''));
         } catch (_) {}
       }
     }

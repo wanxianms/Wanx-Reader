@@ -130,9 +130,11 @@ class SourceService {
   String _purify(String value, String rest) {
     var out = value;
     final parts = rest.substring(2).split('##');
-    for (var i = 0; i + 1 < parts.length; i += 2) {
+    // Replacement may be omitted (##regex): defaults to empty.
+    for (var i = 0; i < parts.length; i += 2) {
       try {
-        out = out.replaceAll(RegExp(parts[i]), parts[i + 1]);
+        out = out.replaceAll(
+            RegExp(parts[i]), i + 1 < parts.length ? parts[i + 1] : '');
       } catch (_) {}
     }
     return out;
@@ -288,6 +290,10 @@ class SourceService {
           ? text.substring(4, tagEnd < 0 ? null : tagEnd)
           : text.substring(text.indexOf('@js:') + 4);
       text = await jsEngine.eval(script.trim(), _ctx(source));
+      if (text.trim().isEmpty) {
+        throw SourceException(
+            source.bookSourceName, 'explore', '发现分类脚本返回为空');
+      }
     }
     text = text.trim();
     if (text.startsWith('[')) {
@@ -309,7 +315,12 @@ class SourceService {
               .where((e) => e.name.isNotEmpty)
               .toList();
         }
-      } catch (_) {}
+      } catch (e) {
+        if (isScript) {
+          throw SourceException(source.bookSourceName, 'explore',
+              '发现分类解析失败: $e，返回开头: ${text.length > 80 ? text.substring(0, 80) : text}');
+        }
+      }
     }
     if (text.startsWith('{')) {
       try {

@@ -114,6 +114,9 @@ class _SourceExplorePageState extends State<SourceExplorePage> {
       setState(() {
         _categories = categories;
         _loading = false;
+        if (categories.isEmpty) {
+          _error = '该书源没有发现分类（exploreUrl 返回为空或无法解析）';
+        }
       });
       final withUrl = categories.where((c) => c.url.isNotEmpty && c.action.isEmpty).toList();
       final first = withUrl.isEmpty ? null : withUrl.first;
