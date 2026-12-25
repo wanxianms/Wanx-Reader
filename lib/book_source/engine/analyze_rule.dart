@@ -401,10 +401,10 @@ class AnalyzeRule {
         if (pm == null) break;
         final pred = pm.group(1)!.trim();
         preds = preds.substring(pm.end);
-        final eq = RegExp(r"^@([\w-]+)\s*=\s*['\"]([^'\"]*)['\"]$")
+        final eq = RegExp(r"^@([\w-]+)\s*=\s*['\x22]([^'\x22]*)['\x22]$")
             .firstMatch(pred);
         final contains =
-            RegExp(r"^contains\(@([\w-]+),\s*['\"]([^'\"]*)['\"]\)$")
+            RegExp(r"^contains\(@([\w-]+),\s*['\x22]([^'\x22]*)['\x22]\)$")
                 .firstMatch(pred);
         final pos = int.tryParse(pred);
         if (eq != null) {
