@@ -159,9 +159,31 @@ class WebdavClient extends SyncClientBase {
     }
   }
 
+  static bool _isConflict(Object e) =>
+      e is DioException && e.response?.statusCode == 409;
+
   @override
   Future<void> mkdirAll(String path) async {
-    await _client.mkdirAll(path);
+    try {
+      await _client.mkdirAll(path);
+    } catch (e) {
+      if (!_isConflict(e)) rethrow;
+      // 409 here usually means a parent collection is missing or the
+      // collection already exists on a strict server. Create segment by
+      // segment, accepting already-existing segments.
+      AnxLog.warning('WebDAV MKCOL conflict for $path; creating segments');
+      final segments =
+          path.split('/').where((segment) => segment.isNotEmpty).toList();
+      var current = '';
+      for (final segment in segments) {
+        current = current.isEmpty ? segment : '$current/$segment';
+        final response = await _client.c.wdMkcol(_client, current);
+        final code = response.statusCode;
+        if (code == 201 || code == 405) continue;
+        if (code == 409 && await readProps(current) != null) continue;
+        throw StateError('WebDAV could not create $current (HTTP $code)');
+      }
+    }
   }
 
   @override
@@ -178,17 +200,37 @@ class WebdavClient extends SyncClientBase {
 
   @override
   Future<RemoteFile?> readProps(String path) async {
-    try {
-      return (await _client.readProps(path)).toRemoteFile();
-    } on DioException catch (error) {
-      if (error.response?.statusCode == 404) return null;
-      rethrow;
+    for (var attempt = 0;; attempt++) {
+      try {
+        return (await _client.readProps(path)).toRemoteFile();
+      } on DioException catch (error) {
+        if (error.response?.statusCode == 404) return null;
+        // A leftover lock/probe can make PROPFIND briefly conflict.
+        if (_isConflict(error) && attempt == 0) {
+          await Future<void>.delayed(const Duration(seconds: 1));
+          continue;
+        }
+        rethrow;
+      }
     }
   }
 
   @override
   Future<void> remove(String path) async {
-    await _client.remove(path);
+    try {
+      await _client.remove(path);
+    } catch (e) {
+      if (!_isConflict(e)) rethrow;
+      await Future<void>.delayed(const Duration(seconds: 1));
+      try {
+        await _client.remove(path);
+      } catch (e2) {
+        if (!_isConflict(e2)) rethrow;
+        // Stale/locked remote entry: do not fail the whole sync over
+        // cleanup; the next sync retries removing it.
+        AnxLog.warning('WebDAV DELETE conflict for $path; leaving it');
+      }
+    }
   }
 
   @override
@@ -207,12 +249,49 @@ class WebdavClient extends SyncClientBase {
       }
     }
 
-    await _client.writeFromFile(
-      localPath,
-      _safeEncodePath(remotePath),
-      onProgress: onProgress,
-      cancelToken: cancelToken,
-    );
+    final encoded = _safeEncodePath(remotePath);
+    try {
+      await _client.writeFromFile(
+        localPath,
+        encoded,
+        onProgress: onProgress,
+        cancelToken: cancelToken,
+      );
+    } catch (e) {
+      if (!_isConflict(e)) rethrow;
+      // 409 on PUT: parent collection missing, or a leftover lock/probe
+      // from an interrupted sync. Ensure the parent, then retry once.
+      AnxLog.warning('WebDAV PUT conflict for $remotePath; retrying');
+      final split = remotePath.lastIndexOf('/');
+      if (split > 0) await mkdirAll(remotePath.substring(0, split));
+      await Future<void>.delayed(const Duration(seconds: 1));
+      try {
+        await _client.writeFromFile(
+          localPath,
+          encoded,
+          onProgress: onProgress,
+          cancelToken: cancelToken,
+        );
+      } catch (e2) {
+        if (!_isConflict(e2) || !replace) rethrow;
+        // Last resort: direct PUT, skipping OPTIONS/parent creation.
+        final file = io.File(localPath);
+        final response = await _client.c.req<void>(
+          _client,
+          'PUT',
+          encoded,
+          data: file.openRead(),
+          onSendProgress: onProgress,
+          cancelToken: cancelToken,
+          optionsHandler: (options) =>
+              options.headers!['content-length'] = file.lengthSync(),
+        );
+        final code = response.statusCode;
+        if (code != 200 && code != 201 && code != 204) {
+          throw StateError('WebDAV upload failed (HTTP $code)');
+        }
+      }
+    }
   }
 
   // Some WebDAV servers only provide a weak ETag (W/"..."), an unquoted
@@ -390,12 +469,85 @@ class WebdavClient extends SyncClientBase {
       return token;
     }
 
-    final collection = await client.c.wdMkcol(client, stage);
-    if (collection.statusCode != io.HttpStatus.created) {
-      throw StateError(
-        'WebDAV could not create a private database staging collection '
-        '(HTTP ${collection.statusCode})',
+    // Fallback for servers that ignore MOVE Overwrite/If conditions (or
+    // cannot lock): upload straight to the live path, then verify by
+    // reading it back and comparing size + SHA256. Still refuse when the
+    // remote database no longer matches the expected revision.
+    Future<RemoteFile> publishDirect(String reason) async {
+      AnxLog.warning(
+        'WebDAV does not enforce conditional MOVE ($reason); '
+        'falling back to direct upload with read-back verification',
       );
+      final current = await readProps(remotePath);
+      if (expected == null) {
+        if (current != null) {
+          throw StateError('Remote database changed; retry after syncing');
+        }
+      } else if (current == null || !_sameRevision(current, expected)) {
+        throw StateError('Remote database changed; retry after syncing');
+      }
+      final response = await client.c.req<void>(
+        client,
+        'PUT',
+        path,
+        data: file.openRead(),
+        onSendProgress: onProgress,
+        optionsHandler: (options) {
+          options.headers!['content-length'] = length;
+        },
+      );
+      final code = response.statusCode;
+      if (code != 200 && code != 201 && code != 204) {
+        throw StateError('WebDAV database upload failed (HTTP $code)');
+      }
+      final result = await client.readProps(path);
+      if (result.size != length) {
+        throw StateError('WebDAV database upload could not be verified');
+      }
+      final downloaded = await client.c.req<ResponseBody>(
+        client,
+        'GET',
+        path,
+        optionsHandler: (options) => options.responseType = ResponseType.stream,
+      );
+      final body = downloaded.data;
+      if (downloaded.statusCode != 200 || body == null) {
+        await body?.stream.drain<void>();
+        throw StateError('Could not read back the uploaded WebDAV database');
+      }
+      final remoteDigest = await sha256.bind(body.stream).first;
+      if (remoteDigest != await sha256.bind(file.openRead()).first) {
+        throw StateError('Uploaded WebDAV database did not match the snapshot');
+      }
+      return result.toRemoteFile();
+    }
+
+    // Clean up staging collections left by interrupted uploads (older
+    // than an hour, so a concurrent upload is not disturbed); leftovers
+    // can make later requests conflict on strict servers.
+    try {
+      final cutoff = DateTime.now().subtract(const Duration(hours: 1));
+      for (final entry in await readDir(parent)) {
+        final name = entry.name ?? '';
+        if (entry.isDir == true &&
+            name.startsWith('database-upload-') &&
+            entry.mTime != null &&
+            entry.mTime!.isBefore(cutoff)) {
+          try {
+            await client.remove('$parent/$name');
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+
+    var collection = await client.c.wdMkcol(client, stage);
+    if (collection.statusCode == 409) {
+      await mkdirAll(parent);
+      collection = await client.c.wdMkcol(client, stage);
+    }
+    if (collection.statusCode != io.HttpStatus.created) {
+      return publishDirect(
+          'staging collection unavailable (HTTP ${collection.statusCode})');
     }
 
     try {
@@ -405,6 +557,9 @@ class WebdavClient extends SyncClientBase {
         length,
         sendProgress: true,
       );
+      if (status == 409) {
+        return publishDirect('staged upload conflict');
+      }
       if (status != io.HttpStatus.created) {
         throw StateError('WebDAV snapshot upload failed (HTTP $status)');
       }
@@ -432,31 +587,39 @@ class WebdavClient extends SyncClientBase {
       // accept MOVE syntax but ignore destination conditions.
       if (await put(occupied, Stream.value([0]), 1) != 201 ||
           await put(probe, Stream.value([1, 2]), 2) != 201) {
-        throw StateError('WebDAV could not verify safe database publication');
+        return publishDirect('probe upload failed');
       }
       if (await move(probe, occupied, overwrite: false) != 412 ||
           (await client.readProps(occupied)).size != 1) {
-        throw StateError('WebDAV did not enforce the no-overwrite condition');
+        return publishDirect('no-overwrite condition not enforced');
       }
 
       if (expected != null) {
-        final probeToken = await lock(stage);
+        final String probeToken;
+        try {
+          probeToken = await lock(stage);
+        } on StateError {
+          return publishDirect('database lock not granted');
+        }
+        var lockEnforced = true;
         try {
           if (await move(probe, occupied, overwrite: true) != 423 ||
               (await client.readProps(occupied)).size != 1) {
-            throw StateError('WebDAV did not enforce the destination lock');
-          }
-          if (await move(
+            lockEnforced = false;
+          } else if (await move(
                 probe,
                 occupied,
                 overwrite: true,
                 lockToken: probeToken,
               ) !=
               204) {
-            throw StateError('WebDAV cannot replace a locked database safely');
+            lockEnforced = false;
           }
         } finally {
           await unlock(stage, probeToken);
+        }
+        if (!lockEnforced) {
+          return publishDirect('destination lock not enforced');
         }
         if (await put(probe, Stream.value([3, 4, 5]), 3) != 201 ||
             await move(
@@ -467,13 +630,18 @@ class WebdavClient extends SyncClientBase {
                 ) !=
                 412 ||
             (await client.readProps(occupied)).size != 2) {
-          throw StateError('WebDAV accepted a released destination lock');
+          return publishDirect('released lock still accepted');
         }
 
         // Lock the parent, not the live file: some servers turn LOCK on a
         // missing file into a zero-byte resource. Hold this lock only during
         // the final revision check and MOVE, after sending the large file.
-        final token = await lock(parent);
+        final String token;
+        try {
+          token = await lock(parent);
+        } on StateError {
+          return publishDirect('parent lock not granted');
+        }
         try {
           final locked = await readProps(remotePath);
           if (locked == null || !_sameRevision(locked, expected)) {
