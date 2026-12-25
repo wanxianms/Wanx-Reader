@@ -107,7 +107,8 @@ class _SourceBookDetailPageState
         tocUrl: info.tocUrl,
         name: info.name,
         author: info.author,
-        coverUrl: info.coverUrl,
+        coverUrl:
+            info.coverUrl.isNotEmpty ? info.coverUrl : widget.book.coverUrl,
         downloadedChapters: downloaded.length,
         totalChapters: _chapters.length,
         epubPath: file.path,
@@ -123,6 +124,35 @@ class _SourceBookDetailPageState
     } finally {
       if (mounted) setState(() => _downloading = false);
     }
+  }
+
+  /// Detail cover first; fall back to the search/explore cover when the
+  /// detail rule returns empty or the image fails to load.
+  Widget _cover(SourceBookInfo? info, SearchBook book) {
+    const placeholder = SizedBox(
+      width: 56,
+      height: 76,
+      child: Icon(Icons.menu_book_outlined, size: 40),
+    );
+    final primary =
+        (info?.coverUrl.isNotEmpty ?? false) ? info!.coverUrl : book.coverUrl;
+    if (primary.isEmpty) return placeholder;
+    return Image.network(
+      primary,
+      width: 56,
+      height: 76,
+      fit: BoxFit.cover,
+      errorBuilder: (_, __, ___) {
+        if (book.coverUrl.isNotEmpty && book.coverUrl != primary) {
+          return Image.network(book.coverUrl,
+              width: 56,
+              height: 76,
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => placeholder);
+        }
+        return placeholder;
+      },
+    );
   }
 
   @override
@@ -158,14 +188,7 @@ class _SourceBookDetailPageState
               : Column(
                   children: [
                     ListTile(
-                      leading: (info?.coverUrl ?? book.coverUrl).isEmpty
-                          ? const Icon(Icons.menu_book_outlined, size: 40)
-                          : Image.network(info?.coverUrl ?? book.coverUrl,
-                              width: 48,
-                              height: 64,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, __, ___) =>
-                                  const Icon(Icons.menu_book_outlined, size: 40)),
+                      leading: _cover(info, book),
                       title: Text(info?.name.isEmpty == false
                           ? info!.name
                           : book.name),

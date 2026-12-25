@@ -52,7 +52,18 @@ class _HomePageState extends ConsumerState<HomePage> {
   @override
   void initState() {
     super.initState();
+    Prefs().addListener(_onPrefsChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => initAnx());
+  }
+
+  void _onPrefsChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    Prefs().removeListener(_onPrefsChanged);
+    super.dispose();
   }
 
   Future<void> _checkWindowsWebview() async {
