@@ -211,60 +211,56 @@ class _SourceExplorePageState extends State<SourceExplorePage> {
         ),
         if (_categories.isNotEmpty)
           SizedBox(
-            height: 96,
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                children: [
-                  for (final c in _categories)
-                    if (c.type == 'text')
-                      SizedBox(
-                        width: 180,
-                        child: TextField(
-                          decoration: InputDecoration(
-                              labelText: c.name, isDense: true),
-                          onChanged: (v) => _infoMap[c.name] = v,
-                        ),
-                      )
-                    else if (c.type == 'select' && c.chars.isNotEmpty)
-                      DropdownButton<String>(
-                        hint: Text(c.name),
-                        value: _infoMap[c.name] as String? ??
-                            (c.defaultValue.isEmpty
-                                ? null
-                                : c.defaultValue),
-                        items: [
-                          for (final ch in c.chars)
-                            DropdownMenuItem(value: ch, child: Text(ch)),
-                        ],
-                        onChanged: (v) async {
-                          setState(() => _infoMap[c.name] = v);
-                          await _runCategoryAction(c);
-                        },
-                      )
-                    else if (c.type == 'button' || c.action.isNotEmpty)
-                      ActionChip(
-                        label: Text(c.name),
-                        onPressed: () => _runCategoryAction(c),
-                      )
-                    else if (c.url.isEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Text(c.name,
-                            style:
-                                const TextStyle(fontWeight: FontWeight.bold)),
-                      )
-                    else
-                      ChoiceChip(
-                        label: Text(c.name),
-                        selected: _category?.url == c.url &&
-                            _category?.name == c.name,
-                        onSelected: (_) => _selectCategory(c),
-                      ),
-                ],
-              ),
+            height: 56,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              itemCount: _categories.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (context, i) {
+                final c = _categories[i];
+                if (c.type == 'text') {
+                  return SizedBox(
+                    width: 180,
+                    child: TextField(
+                      decoration:
+                          InputDecoration(labelText: c.name, isDense: true),
+                      onChanged: (v) => _infoMap[c.name] = v,
+                    ),
+                  );
+                } else if (c.type == 'select' && c.chars.isNotEmpty) {
+                  return DropdownButton<String>(
+                    hint: Text(c.name),
+                    value: _infoMap[c.name] as String? ??
+                        (c.defaultValue.isEmpty ? null : c.defaultValue),
+                    items: [
+                      for (final ch in c.chars)
+                        DropdownMenuItem(value: ch, child: Text(ch)),
+                    ],
+                    onChanged: (v) async {
+                      setState(() => _infoMap[c.name] = v);
+                      await _runCategoryAction(c);
+                    },
+                  );
+                } else if (c.type == 'button' || c.action.isNotEmpty) {
+                  return ActionChip(
+                    label: Text(c.name),
+                    onPressed: () => _runCategoryAction(c),
+                  );
+                } else if (c.url.isEmpty) {
+                  return Center(
+                    child: Text(c.name,
+                        style: const TextStyle(fontWeight: FontWeight.bold)),
+                  );
+                } else {
+                  return ChoiceChip(
+                    label: Text(c.name),
+                    selected:
+                        _category?.url == c.url && _category?.name == c.name,
+                    onSelected: (_) => _selectCategory(c),
+                  );
+                }
+              },
             ),
           ),
         if (_loading) const LinearProgressIndicator(),
