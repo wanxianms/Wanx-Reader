@@ -215,7 +215,41 @@ class WebdavClient extends SyncClientBase {
     );
   }
 
-  static final _strongETag = RegExp(r'^"[\x21\x23-\x7e]*"$');
+  // Some WebDAV servers only provide a weak ETag (W/"..."), an unquoted
+  // tag, or no ETag at all. Those still work as a revision hint when both
+  // sides report the same value; otherwise fall back to size + mTime under
+  // the parent lock instead of refusing to sync.
+  static String? _normalizeETag(String? tag) {
+    if (tag == null) return null;
+    var value = tag.trim();
+    if (value.isEmpty) return null;
+    if (value.startsWith('W/') || value.startsWith('w/')) {
+      value = value.substring(2).trim();
+    }
+    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+      value = value.substring(1, value.length - 1);
+    }
+    return value.isEmpty ? null : value;
+  }
+
+  static bool _sameRevision(RemoteFile current, RemoteFile expected) {
+    final currentTag = _normalizeETag(current.eTag);
+    final expectedTag = _normalizeETag(expected.eTag);
+    if (currentTag != null && expectedTag != null) {
+      if (currentTag != expectedTag) return false;
+    }
+    if (current.size != null &&
+        expected.size != null &&
+        current.size != expected.size) {
+      return false;
+    }
+    if (current.mTime != null &&
+        expected.mTime != null &&
+        current.mTime != expected.mTime) {
+      return false;
+    }
+    return true;
+  }
   static final _lockToken = RegExp(
     r'^<(?:[A-Za-z][A-Za-z0-9+.-]*:[A-Za-z0-9._~:/+%=-]+|[0-9]+)>$',
   );
@@ -233,10 +267,10 @@ class WebdavClient extends SyncClientBase {
     if (length == 0) throw StateError('Empty database snapshot');
 
     final path = _safeEncodePath(remotePath);
-    final tag = expected?.eTag;
-    if (expected != null && (tag == null || !_strongETag.hasMatch(tag))) {
-      throw StateError(
-        'WebDAV did not provide a strong database revision; kept the remote database',
+    if (expected != null && _normalizeETag(expected.eTag) == null) {
+      AnxLog.warning(
+        'WebDAV provided no database ETag; '
+        'falling back to size/mTime revision check under lock',
       );
     }
 
@@ -442,10 +476,7 @@ class WebdavClient extends SyncClientBase {
         final token = await lock(parent);
         try {
           final locked = await readProps(remotePath);
-          if (locked == null ||
-              locked.eTag != tag ||
-              locked.size != expected.size ||
-              locked.mTime != expected.mTime) {
+          if (locked == null || !_sameRevision(locked, expected)) {
             throw StateError('Remote database changed; retry after syncing');
           }
           final status = await move(
