@@ -1,8 +1,10 @@
 // [book-source] Independent sqflite database (source.db), three tables.
 import 'dart:convert';
+import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
+import '../../utils/get_path/databases_path.dart';
 import '../models/book_source.dart';
 
 class BookSourceDao {
@@ -10,9 +12,25 @@ class BookSourceDao {
 
   Future<Database> get db async {
     if (_db != null) return _db!;
-    final dir = await getApplicationDocumentsDirectory();
+    // Live beside app_database.db so the app backup (which packs the
+    // databases directory) includes book sources, and a restored backup
+    // generation brings its own source.db with it.
+    final dbDir = await getAnxDataBasesPath();
+    await Directory(dbDir).create(recursive: true);
+    final path = p.join(dbDir, 'source.db');
+    if (!await File(path).exists()) {
+      // Migrate the pre-backup location (documents root); keep the
+      // original file untouched.
+      final legacy = p.join(
+          (await getApplicationDocumentsDirectory()).path, 'source.db');
+      if (legacy != path && await File(legacy).exists()) {
+        await File(legacy).copy(path);
+        final wal = File('$legacy-wal');
+        if (await wal.exists()) await wal.copy('$path-wal');
+      }
+    }
     _db = await openDatabase(
-      p.join(dir.path, 'source.db'),
+      path,
       version: 1,
       onCreate: (db, _) async {
         await db.execute('''

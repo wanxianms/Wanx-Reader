@@ -281,6 +281,10 @@ Future<String> createZipFile(Map<String, dynamic> params) async {
     if (await dbFile.exists()) {
       await encoder.addFile(dbFile, 'databases/app_database.db');
     }
+    final sourceDbFile = File('${dbDir.path}/source.db');
+    if (await sourceDbFile.exists()) {
+      await encoder.addFile(sourceDbFile, 'databases/source.db');
+    }
   } else {
     final dbDir = await getAnxDataBasesDir();
     await encoder.addDirectory(dbDir);

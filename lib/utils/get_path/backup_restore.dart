@@ -8,6 +8,7 @@ import 'package:sqflite/sqflite.dart';
 
 const backupPreferencesName = 'anx_shared_prefs.json';
 const backupDatabaseName = 'app_database.db';
+const backupSourceDatabaseName = 'source.db';
 const backupAssetFolders = ['file', 'cover', 'font', 'bgimg'];
 const _rootName = '.anx-backup-restores';
 const _ready = 'ready-v1';
@@ -302,6 +303,51 @@ class BackupRestore {
     } finally {
       await db.close();
     }
+    await _validateSourceDatabase(dir, normalize: normalize);
+  }
+
+  /// Book-source database (sources, downloaded-book records, chapter
+  /// cache) travels in the same backup when present. Older backups don't
+  /// have it; a corrupt copy is dropped while staging so it can't block
+  /// restoring the library itself.
+  Future<void> _validateSourceDatabase(Directory dir,
+      {required bool normalize}) async {
+    final file = File(p.join(dir.path, 'databases', backupSourceDatabaseName));
+    if (!await file.exists()) return;
+    var ok = await file.length() > 0;
+    if (ok) {
+      Database? db;
+      try {
+        db = await factory.openDatabase(file.path,
+            options: OpenDatabaseOptions(
+                singleInstance: false, readOnly: !normalize));
+        final check = await db.rawQuery('PRAGMA quick_check');
+        ok = check.length == 1 && check.single.values.single == 'ok';
+        if (ok && normalize) {
+          final checkpoint =
+              await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+          ok = checkpoint.isEmpty || checkpoint.single['busy'] == 0;
+        }
+      } catch (_) {
+        ok = false;
+      } finally {
+        await db?.close();
+      }
+    }
+    if (!ok) {
+      if (!normalize) {
+        throw const FormatException(
+            'The backup book-source database failed SQLite verification');
+      }
+      debugPrint('Dropping corrupt book-source database from backup');
+      for (final suffix in ['', '-wal', '-shm']) {
+        try {
+          await File('${file.path}$suffix').delete();
+        } on FileSystemException {
+          // Absent sidecar files are fine.
+        }
+      }
+    }
   }
 
   Future<Map<String, dynamic>?> _readPreferences(Directory dir) async {
@@ -346,7 +392,9 @@ Future<void> _extractBackup(({String zip, String destination}) input) async {
       if (category == 'databases' &&
           entry.isFile &&
           name != 'databases/$backupDatabaseName' &&
-          name != 'databases/$backupDatabaseName-wal') {
+          name != 'databases/$backupDatabaseName-wal' &&
+          name != 'databases/$backupSourceDatabaseName' &&
+          name != 'databases/$backupSourceDatabaseName-wal') {
         continue; // SHM is transient; SQLite will rebuild it if necessary.
       }
       final full = p.joinAll([input.destination, ...components]);
