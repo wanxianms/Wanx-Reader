@@ -1,5 +1,4 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
-import 'package:anx_reader/utils/get_current_language_code.dart';
 import 'package:anx_reader/widgets/markdown/styled_markdown.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -56,10 +55,9 @@ class _ChangelogScreenState extends State<ChangelogScreen> {
   }
 
   String processChangelogContent(String content) {
-    bool isChinese() => getCurrentLanguageCode().startsWith('zh');
-
+    // Wanx Reader 的更新日志只写中文一份，完整显示，不再按英/中各半砍掉一半。
     final lines = content.split('\n');
-    var processedLines = <String>[];
+    final processedLines = <String>[];
 
     for (int i = 0; i < lines.length; i++) {
       final line = lines[i].trim();
@@ -71,11 +69,6 @@ class _ChangelogScreenState extends State<ChangelogScreen> {
         processedLines.add(line);
         continue;
       }
-    }
-    if (isChinese()) {
-      processedLines = processedLines.sublist(processedLines.length ~/ 2);
-    } else {
-      processedLines = processedLines.sublist(0, processedLines.length ~/ 2);
     }
 
     return processedLines.join('\n');

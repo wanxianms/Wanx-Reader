@@ -1,3 +1,9 @@
+## 1.0.9
+- 修复番茄小说等书源发现页请求偶发 TLS 握手被中断的问题：自动重试 3 次并退避，补齐请求头，放宽连接超时，失败时提示网络连接失败请重试
+- 发现页分类改为单行左右滑动，不再多行占屏
+- 更新弹窗改为完整显示详细更新说明，不再只显示修复了已知问题
+- 更新内容页改为完整显示本版更新列表，不再砍掉一半
+
 ## 1.15.0
 - Feat(reader): Add realistic page curl for left-to-right horizontal EPUBs, including across chapters. Turning back lays the previous page back over the current one. Try it in Style → Page Turning Method (#1020) Thanks @stdinin
 - Feat(reader): Add Cover for left-to-right horizontal EPUBs: slide the current page away or bring the previous page back over it
