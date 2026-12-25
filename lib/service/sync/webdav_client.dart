@@ -12,6 +12,30 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:uuid/uuid.dart';
 import 'package:webdav_client/webdav_client.dart';
 
+/// A sync failure labelled with the step and remote path that failed, so
+/// the toast/log says e.g. which directory listing conflicted instead of
+/// a bare "DioException [bad response]: Conflict".
+class SyncStepException implements Exception {
+  final String step;
+  final String path;
+  final Object cause;
+
+  const SyncStepException(this.step, this.path, this.cause);
+
+  int? get statusCode =>
+      cause is DioException ? (cause as DioException).response?.statusCode : null;
+
+  @override
+  String toString() {
+    final code = statusCode;
+    final detail = cause is DioException
+        ? ((cause as DioException).response?.statusMessage ??
+            (cause as DioException).type.name)
+        : '$cause';
+    return 'WebDAV $step失败${code != null ? '（HTTP $code）' : ''}：$path — $detail';
+  }
+}
+
 class WebdavClient extends SyncClientBase {
   late Client _client;
   late Map<String, dynamic> _config;
@@ -56,23 +80,57 @@ class WebdavClient extends SyncClientBase {
     }
   }
 
-  @override
-  Future<void> ping() async {
-    int count = 0;
-    while (count < 3) {
-      try {
-        await _client.ping();
-        return;
-      } catch (e) {
-        AnxLog.warning('WebDAV ping failed, retrying... ($count)');
-        count++;
-        if (count >= 3) {
-          AnxLog.severe('WebDAV ping failed after 3 attempts: $e');
-          rethrow;
-        }
-      }
+  // Some hosted WebDAV services (e.g. Nutstore/Jianguoyun) do not support
+  // LOCK, conditional MOVE or If-None-Match, answer 409 instead of 404
+  // for paths whose parent collection is missing, and require the parent
+  // folder to exist before PUT. For those, use the simple path: create
+  // collections segment by segment, then direct PUT + read-back verify.
+  bool get _simpleMode {
+    final host = Uri.tryParse(_config['url'] as String? ?? '')?.host ?? '';
+    return host == 'dav.jianguoyun.com' || host.endsWith('.jianguoyun.com');
+  }
+
+  /// Run one sync step, logging it and labelling any failure with the
+  /// step name and remote path. Already-labelled failures pass through.
+  Future<T> _step<T>(
+    String step,
+    String path,
+    Future<T> Function() run,
+  ) async {
+    AnxLog.info('WebDAV $step: $path');
+    try {
+      return await run();
+    } catch (e) {
+      if (e is SyncStepException) rethrow;
+      AnxLog.severe('WebDAV $step failed: $path -> $e');
+      throw SyncStepException(step, path, e);
     }
   }
+
+  @override
+  Future<void> ping() => _step('连接测试', '/', () async {
+        int count = 0;
+        while (true) {
+          try {
+            await _client.ping();
+            return;
+          } catch (e) {
+            // Some servers answer OPTIONS on the root with 404/405/409
+            // even though PROPFIND works; that still proves connectivity.
+            final code =
+                e is DioException ? e.response?.statusCode : null;
+            if (code == 404 || code == 405 || code == 409) {
+              await _client.readProps('/');
+              AnxLog.warning(
+                  'WebDAV OPTIONS / returned $code; PROPFIND / ok');
+              return;
+            }
+            count++;
+            if (count >= 3) rethrow;
+            AnxLog.warning('WebDAV ping failed, retrying... ($count)');
+          }
+        }
+      });
 
   @override
   Future<void> testFullCapabilities() async {
@@ -97,16 +155,22 @@ class WebdavClient extends SyncClientBase {
 
       try {
         await mkdirAll('anx');
-        // The library's mkdirAll also treats 405 (already exists) as success.
-        // Only a 201 response proves this call created the probe collection.
-        final response = await _client.c.wdMkcol(_client, '/$testDir');
+        // Only a 201 response proves this call created the probe
+        // collection. Servers disagree on the trailing slash; try both.
+        var response = await _client.c
+            .wdMkcol(_client, _simpleMode ? '/$testDir/' : '/$testDir');
+        if (response.statusCode == 409) {
+          response = await _client.c
+              .wdMkcol(_client, _simpleMode ? '/$testDir' : '/$testDir/');
+        }
         if (response.statusCode != io.HttpStatus.created) {
-          throw StateError('MKCOL returned ${response.statusCode}');
+          throw StateError(
+              'MKCOL /$testDir returned ${response.statusCode}');
         }
         ownsRemoteProbe = true;
       } catch (e) {
         AnxLog.severe('WebDAV full test: Failed to create directory: $e');
-        throw Exception('Failed to create test directory');
+        throw Exception('创建测试目录失败：$testDir — $e');
       }
 
       try {
@@ -114,7 +178,7 @@ class WebdavClient extends SyncClientBase {
         await uploadFile(localTestFile.path, testFile, replace: false);
       } catch (e) {
         AnxLog.severe('WebDAV full test: Failed to upload file: $e');
-        throw Exception('Failed to upload test file');
+        throw Exception('上传测试文件失败：$testFile — $e');
       }
 
       final String downloadedContent;
@@ -123,7 +187,7 @@ class WebdavClient extends SyncClientBase {
         downloadedContent = await downloadTestFile.readAsString();
       } catch (e) {
         AnxLog.severe('WebDAV full test: Failed to download file: $e');
-        throw Exception('Failed to download test file');
+        throw Exception('下载测试文件失败：$testFile — $e');
       }
       if (downloadedContent != testContent) {
         AnxLog.severe(
@@ -162,29 +226,51 @@ class WebdavClient extends SyncClientBase {
   static bool _isConflict(Object e) =>
       e is DioException && e.response?.statusCode == 409;
 
-  @override
-  Future<void> mkdirAll(String path) async {
+  static int? _statusOf(Object e) =>
+      e is DioException ? e.response?.statusCode : null;
+
+  /// Raw existence check (no step labelling): 404 and 409 both mean
+  /// "not there" for some servers when a parent collection is missing.
+  Future<bool> _existsRaw(String path) async {
     try {
-      await _client.mkdirAll(path);
-    } catch (e) {
-      if (!_isConflict(e)) rethrow;
-      // 409 here usually means a parent collection is missing or the
-      // collection already exists on a strict server. Create segment by
-      // segment, accepting already-existing segments.
-      AnxLog.warning('WebDAV MKCOL conflict for $path; creating segments');
-      final segments =
-          path.split('/').where((segment) => segment.isNotEmpty).toList();
-      var current = '';
-      for (final segment in segments) {
-        current = current.isEmpty ? segment : '$current/$segment';
-        final response = await _client.c.wdMkcol(_client, current);
-        final code = response.statusCode;
-        if (code == 201 || code == 405) continue;
-        if (code == 409 && await readProps(current) != null) continue;
-        throw StateError('WebDAV could not create $current (HTTP $code)');
-      }
+      await _client.readProps(_safeEncodePath(path));
+      return true;
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404 || _isConflict(e)) return false;
+      rethrow;
     }
   }
+
+  /// MKCOL one collection, trying with and without a trailing slash
+  /// (servers disagree). True when created or already present.
+  Future<bool> _mkcol(String path) async {
+    for (final variant in [path, '$path/']) {
+      final response =
+          await _client.c.wdMkcol(_client, _safeEncodePath(variant));
+      final code = response.statusCode;
+      if (code == 201 || code == 405) return true;
+      AnxLog.warning('WebDAV MKCOL $variant -> HTTP $code');
+      if (code != 409) return false;
+    }
+    return false;
+  }
+
+  @override
+  Future<void> mkdirAll(String path) => _step('创建目录', path, () async {
+        // Create segment by segment from the root: a single MKCOL of the
+        // full path fails with 409 when any parent (including a missing
+        // directory inside the configured WebDAV root URL) is absent.
+        final segments =
+            path.split('/').where((segment) => segment.isNotEmpty).toList();
+        var current = '';
+        for (final segment in segments) {
+          current = current.isEmpty ? segment : '$current/$segment';
+          if (await _mkcol(current)) continue;
+          if (await _existsRaw(current)) continue;
+          throw StateError(
+              '无法创建目录 $current（父目录不存在或服务器拒绝，请检查 WebDAV 地址的根路径）');
+        }
+      });
 
   @override
   Future<bool> isExist(String path) async {
@@ -192,45 +278,116 @@ class WebdavClient extends SyncClientBase {
   }
 
   @override
-  Future<List<RemoteFile>> readDir(String path) async {
-    return (await _client.readDir(path))
-        .map((file) => file.toRemoteFile())
-        .toList();
-  }
+  Future<List<RemoteFile>> readDir(String path) =>
+      _step('列目录', path, () async {
+        for (var attempt = 0;; attempt++) {
+          try {
+            final files =
+                await _client.readDir(_safeEncodePath(path));
+            AnxLog.info(
+                'WebDAV 列目录 $path: ${files.length} 个条目');
+            return files.map((file) => file.toRemoteFile()).toList();
+          } on DioException catch (e) {
+            // A leftover lock/probe can make PROPFIND briefly conflict.
+            if (_isConflict(e) && attempt == 0) {
+              await Future<void>.delayed(const Duration(seconds: 1));
+              continue;
+            }
+            rethrow;
+          }
+        }
+      });
 
   @override
-  Future<RemoteFile?> readProps(String path) async {
-    for (var attempt = 0;; attempt++) {
-      try {
-        return (await _client.readProps(path)).toRemoteFile();
-      } on DioException catch (error) {
-        if (error.response?.statusCode == 404) return null;
-        // A leftover lock/probe can make PROPFIND briefly conflict.
-        if (_isConflict(error) && attempt == 0) {
-          await Future<void>.delayed(const Duration(seconds: 1));
-          continue;
+  Future<RemoteFile?> readProps(String path) =>
+      _step('查询文件', path, () async {
+        for (var attempt = 0;; attempt++) {
+          try {
+            return (await _client.readProps(_safeEncodePath(path)))
+                .toRemoteFile();
+          } on DioException catch (error) {
+            if (error.response?.statusCode == 404) return null;
+            if (_isConflict(error) && attempt == 0) {
+              await Future<void>.delayed(const Duration(seconds: 1));
+              continue;
+            }
+            if (_isConflict(error)) {
+              // Some servers answer 409 instead of 404 when the file or
+              // its parent collection does not exist. Only report
+              // "missing" after confirming via the parent listing, so a
+              // real conflict on an existing file is never masked.
+              if (await _confirmedMissing(path)) return null;
+            }
+            rethrow;
+          }
         }
-        rethrow;
-      }
+      });
+
+  /// True only when the parent listing proves [path] is absent, or the
+  /// parent itself is absent.
+  Future<bool> _confirmedMissing(String path) async {
+    final clean = path.endsWith('/') ? path.substring(0, path.length - 1) : path;
+    final split = clean.lastIndexOf('/');
+    if (split < 0) return false;
+    final parent = split == 0 ? '/' : clean.substring(0, split);
+    var name = clean.substring(split + 1);
+    try {
+      name = Uri.decodeComponent(name);
+    } catch (_) {}
+    try {
+      final entries = await _client.readDir(_safeEncodePath(parent));
+      return !entries.any((entry) => entry.name == name);
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404 || _isConflict(e)) return true;
+      rethrow;
     }
   }
 
   @override
-  Future<void> remove(String path) async {
-    try {
-      await _client.remove(path);
-    } catch (e) {
-      if (!_isConflict(e)) rethrow;
-      await Future<void>.delayed(const Duration(seconds: 1));
-      try {
-        await _client.remove(path);
-      } catch (e2) {
-        if (!_isConflict(e2)) rethrow;
+  Future<void> remove(String path) => _step('删除', path, () async {
+        final encoded = _safeEncodePath(path);
+        try {
+          await _client.remove(encoded);
+          return;
+        } catch (e) {
+          if (!_isConflict(e)) rethrow;
+        }
+        // Collection deletes sometimes need a trailing slash; a leftover
+        // lock can also conflict briefly.
+        await Future<void>.delayed(const Duration(seconds: 1));
+        for (final variant in ['$encoded/', encoded]) {
+          try {
+            await _client.remove(variant);
+            return;
+          } catch (e) {
+            if (!_isConflict(e)) rethrow;
+          }
+        }
         // Stale/locked remote entry: do not fail the whole sync over
         // cleanup; the next sync retries removing it.
         AnxLog.warning('WebDAV DELETE conflict for $path; leaving it');
-      }
-    }
+      });
+
+  /// Direct PUT with no OPTIONS pre-check and no parent creation.
+  /// Returns the HTTP status code.
+  Future<int?> _directPut(
+    String localPath,
+    String encodedRemotePath, {
+    void Function(int sent, int total)? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    final file = io.File(localPath);
+    final response = await _client.c.req<void>(
+      _client,
+      'PUT',
+      encodedRemotePath,
+      data: file.openRead(),
+      onSendProgress: onProgress,
+      cancelToken: cancelToken,
+      optionsHandler: (options) =>
+          options.headers!['content-length'] = file.lengthSync(),
+    );
+    return response.statusCode;
   }
 
   @override
@@ -240,59 +397,52 @@ class WebdavClient extends SyncClientBase {
     bool replace = true,
     void Function(int sent, int total)? onProgress,
     CancelToken? cancelToken,
-  }) async {
-    if (replace) {
-      try {
-        await remove(_safeEncodePath(remotePath));
-      } catch (e) {
-        AnxLog.severe('Failed to remove file\n$e');
-      }
-    }
-
-    final encoded = _safeEncodePath(remotePath);
-    try {
-      await _client.writeFromFile(
-        localPath,
-        encoded,
-        onProgress: onProgress,
-        cancelToken: cancelToken,
-      );
-    } catch (e) {
-      if (!_isConflict(e)) rethrow;
-      // 409 on PUT: parent collection missing, or a leftover lock/probe
-      // from an interrupted sync. Ensure the parent, then retry once.
-      AnxLog.warning('WebDAV PUT conflict for $remotePath; retrying');
-      final split = remotePath.lastIndexOf('/');
-      if (split > 0) await mkdirAll(remotePath.substring(0, split));
-      await Future<void>.delayed(const Duration(seconds: 1));
-      try {
-        await _client.writeFromFile(
-          localPath,
-          encoded,
-          onProgress: onProgress,
-          cancelToken: cancelToken,
-        );
-      } catch (e2) {
-        if (!_isConflict(e2) || !replace) rethrow;
-        // Last resort: direct PUT, skipping OPTIONS/parent creation.
-        final file = io.File(localPath);
-        final response = await _client.c.req<void>(
-          _client,
-          'PUT',
-          encoded,
-          data: file.openRead(),
-          onSendProgress: onProgress,
-          cancelToken: cancelToken,
-          optionsHandler: (options) =>
-              options.headers!['content-length'] = file.lengthSync(),
-        );
-        final code = response.statusCode;
-        if (code != 200 && code != 201 && code != 204) {
-          throw StateError('WebDAV upload failed (HTTP $code)');
+  }) =>
+      _step('上传文件', remotePath, () async {
+        if (replace) {
+          try {
+            await remove(remotePath);
+          } catch (e) {
+            AnxLog.warning('WebDAV 删除旧文件失败 $remotePath: $e');
+          }
         }
-      }
-    }
-  }
+
+        final encoded = _safeEncodePath(remotePath);
+        try {
+          await _client.writeFromFile(
+            localPath,
+            encoded,
+            onProgress: onProgress,
+            cancelToken: cancelToken,
+          );
+          return;
+        } on DioException catch (e) {
+          final code = e.response?.statusCode;
+          if (code != 409 && code != 404) rethrow;
+          // The library first sends OPTIONS on the target file and
+          // creates the parent; servers answer 404/409 there for a new
+          // file or a missing parent even though PUT would work.
+          AnxLog.warning(
+              'WebDAV 上传预检冲突 $remotePath (HTTP $code); 改直接 PUT');
+        }
+
+        final split = remotePath.lastIndexOf('/');
+        if (split > 0) await mkdirAll(remotePath.substring(0, split));
+        if (!replace && await _existsRaw(remotePath)) {
+          throw StateError('远程文件已存在，不覆盖：$remotePath');
+        }
+        var code = await _directPut(localPath, encoded,
+            onProgress: onProgress, cancelToken: cancelToken);
+        if (code == 409 && split > 0) {
+          await mkdirAll(remotePath.substring(0, split));
+          await Future<void>.delayed(const Duration(seconds: 1));
+          code = await _directPut(localPath, encoded,
+              onProgress: onProgress, cancelToken: cancelToken);
+        }
+        if (code != 200 && code != 201 && code != 204) {
+          throw StateError('上传失败 $remotePath（HTTP $code）');
+        }
+      });
 
   // Some WebDAV servers only provide a weak ETag (W/"..."), an unquoted
   // tag, or no ETag at all. Those still work as a revision hint when both
@@ -335,6 +485,19 @@ class WebdavClient extends SyncClientBase {
 
   @override
   Future<RemoteFile> uploadDatabase(
+    String localPath,
+    String remotePath, {
+    required RemoteFile? expected,
+    void Function(int sent, int total)? onProgress,
+  }) =>
+      _step(
+        '上传数据库',
+        remotePath,
+        () => _uploadDatabaseInner(localPath, remotePath,
+            expected: expected, onProgress: onProgress),
+      );
+
+  Future<RemoteFile> _uploadDatabaseInner(
     String localPath,
     String remotePath, {
     required RemoteFile? expected,
@@ -486,19 +649,30 @@ class WebdavClient extends SyncClientBase {
       } else if (current == null || !_sameRevision(current, expected)) {
         throw StateError('Remote database changed; retry after syncing');
       }
-      final response = await client.c.req<void>(
-        client,
-        'PUT',
-        path,
-        data: file.openRead(),
-        onSendProgress: onProgress,
-        optionsHandler: (options) {
-          options.headers!['content-length'] = length;
-        },
-      );
-      final code = response.statusCode;
+      Future<int?> putDirect() async {
+        final response = await client.c.req<void>(
+          client,
+          'PUT',
+          path,
+          data: file.openRead(),
+          onSendProgress: onProgress,
+          optionsHandler: (options) {
+            options.headers!['content-length'] = length;
+          },
+        );
+        return response.statusCode;
+      }
+
+      var code = await putDirect();
+      if (code == 409) {
+        // Parent collection missing on servers that conflict instead of
+        // creating it implicitly.
+        await mkdirAll(parent);
+        code = await putDirect();
+      }
       if (code != 200 && code != 201 && code != 204) {
-        throw StateError('WebDAV database upload failed (HTTP $code)');
+        throw StateError(
+            'WebDAV database upload failed $remotePath (HTTP $code)');
       }
       final result = await client.readProps(path);
       if (result.size != length) {
@@ -520,6 +694,13 @@ class WebdavClient extends SyncClientBase {
         throw StateError('Uploaded WebDAV database did not match the snapshot');
       }
       return result.toRemoteFile();
+    }
+
+    if (_simpleMode) {
+      // No staging collection, probes, LOCK or conditional MOVE: make
+      // sure the parent folder exists, then direct PUT + read-back.
+      await mkdirAll(parent);
+      return publishDirect('simple-mode server');
     }
 
     // Clean up staging collections left by interrupted uploads (older
@@ -544,6 +725,9 @@ class WebdavClient extends SyncClientBase {
     if (collection.statusCode == 409) {
       await mkdirAll(parent);
       collection = await client.c.wdMkcol(client, stage);
+      if (collection.statusCode == 409) {
+        collection = await client.c.wdMkcol(client, '$stage/');
+      }
     }
     if (collection.statusCode != io.HttpStatus.created) {
       return publishDirect(
@@ -653,9 +837,13 @@ class WebdavClient extends SyncClientBase {
             overwrite: true,
             lockToken: token,
           );
+          if (status == 409) {
+            await unlock(parent, token);
+            return publishDirect('database MOVE conflict');
+          }
           if (status != 204) {
             throw StateError(
-              'WebDAV database replacement failed (HTTP $status)',
+              'WebDAV database replacement failed $remotePath (HTTP $status)',
             );
           }
           final result = await client.readProps(path);
@@ -671,8 +859,12 @@ class WebdavClient extends SyncClientBase {
       }
 
       final published = await move(stagedFile, path, overwrite: false);
+      if (published == 409) {
+        return publishDirect('database creation MOVE conflict');
+      }
       if (published != 201 && published != 204) {
-        throw StateError('WebDAV database creation failed (HTTP $published)');
+        throw StateError(
+            'WebDAV database creation failed $remotePath (HTTP $published)');
       }
       final result = await client.readProps(path);
       if (result.size != length) {
@@ -700,22 +892,57 @@ class WebdavClient extends SyncClientBase {
     String remotePath,
     String localPath, {
     void Function(int received, int total)? onProgress,
-  }) async {
-    await _client.read2File(
-      _safeEncodePath(remotePath),
-      localPath,
-      onProgress: onProgress,
-    );
-  }
+  }) =>
+      _step('下载文件', remotePath, () async {
+        if (!_simpleMode) {
+          try {
+            await _client.read2File(
+              _safeEncodePath(remotePath),
+              localPath,
+              onProgress: onProgress,
+            );
+            return;
+          } on DioException catch (e) {
+            if (!_isConflict(e)) rethrow;
+            // The library's OPTIONS probe conflicts on some servers;
+            // fall through to a direct GET.
+            AnxLog.warning(
+                'WebDAV 下载预检冲突 $remotePath; 改直接 GET');
+          }
+        }
+        final response = await _client.c.req<ResponseBody>(
+          _client,
+          'GET',
+          _safeEncodePath(remotePath),
+          onReceiveProgress: onProgress,
+          optionsHandler: (options) =>
+              options.responseType = ResponseType.stream,
+        );
+        final body = response.data;
+        if (response.statusCode != 200 || body == null) {
+          await body?.stream.drain<void>();
+          throw StateError(
+              '下载失败 $remotePath（HTTP ${response.statusCode}）');
+        }
+        final out = io.File(localPath);
+        await out.parent.create(recursive: true);
+        await body.stream.pipe(out.openWrite());
+      });
 
   @override
   Future<List<RemoteFile>> safeReadDir(String path) async {
     try {
       return await readDir(path);
     } catch (e) {
-      if (e is DioException && e.response?.statusCode == 404) {
+      final code = e is SyncStepException ? e.statusCode : _statusOf(e);
+      if (code == 404 || code == 409) {
+        // First sync: remote folder does not exist yet (404, or 409 on
+        // servers that conflict on a missing parent). Create the whole
+        // chain, then list again instead of assuming it is empty.
+        AnxLog.warning(
+            'WebDAV 目录不存在 $path (HTTP $code); 创建后重新列目录');
         await mkdirAll(path);
-        return [];
+        return readDir(path);
       }
       rethrow;
     }
@@ -743,7 +970,18 @@ class WebdavClient extends SyncClientBase {
         _config['password']?.isNotEmpty == true;
   }
 
+  /// Percent-encode each path segment (Chinese names, spaces, '#', '?'
+  /// in book file names) while preserving '/' separators and any
+  /// leading/trailing slash. Already-encoded segments are normalised
+  /// first so nothing gets double-encoded.
   String _safeEncodePath(String path) {
-    return Uri.encodeComponent(path).replaceAll('%2F', '/');
+    return path.split('/').map((segment) {
+      if (segment.isEmpty) return segment;
+      var decoded = segment;
+      try {
+        decoded = Uri.decodeComponent(segment);
+      } catch (_) {}
+      return Uri.encodeComponent(decoded);
+    }).join('/');
   }
 }

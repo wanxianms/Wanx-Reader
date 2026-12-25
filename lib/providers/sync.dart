@@ -12,6 +12,7 @@ import 'package:anx_reader/providers/sync_status.dart';
 import 'package:anx_reader/providers/tb_groups.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
+import 'package:anx_reader/service/sync/webdav_client.dart';
 import 'package:anx_reader/service/database_sync_manager.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/utils/get_path/databases_path.dart';
@@ -80,10 +81,12 @@ class Sync extends _$Sync {
     final client = _syncClient;
     if (client == null) return;
 
-    if (!await client.isExist('/anx/data/file')) {
-      await client.mkdirAll('anx/data/file');
-      await client.mkdirAll('anx/data/cover');
-    }
+    // Always ensure both collections: previously cover/ was only
+    // created when file/ was missing, so a half-created remote tree
+    // made every cover upload conflict. MKCOL on an existing
+    // collection is accepted by mkdirAll.
+    await client.mkdirAll('anx/data/file');
+    await client.mkdirAll('anx/data/cover');
   }
 
   Future<bool> shouldSync() async {
@@ -297,10 +300,13 @@ class Sync extends _$Sync {
     // state can briefly report false during transfer callbacks.
     _syncInProgress = true;
     try {
+      AnxLog.info('Sync phase: ping');
       await client.ping();
+      AnxLog.info('Sync phase: ensure remote dirs anx/data/file, anx/data/cover');
       await _createAnxDir();
       AnxLog.info('Sync ping success');
 
+      AnxLog.info('Sync phase: plan database sync');
       final plan = await _planDatabaseSync(client, direction);
       if (plan == null) return;
 
@@ -309,6 +315,7 @@ class Sync extends _$Sync {
         AnxToast.show(L10n.of(navigatorKey.currentContext!).webdavSyncing);
       }
 
+      AnxLog.info('Sync phase: database ${plan.direction}');
       if (!await _syncDatabase(client, plan.direction, plan.remote)) return;
 
       if (await isCurrentEmpty()) {
@@ -321,6 +328,7 @@ class Sync extends _$Sync {
         AnxToast.show(L10n.of(navigatorKey.currentContext!).webdavSyncingFiles);
       }
 
+      AnxLog.info('Sync phase: files');
       await syncFiles();
 
       imageCache.clear();
@@ -339,7 +347,9 @@ class Sync extends _$Sync {
         AnxToast.show(L10n.of(navigatorKey.currentContext!).webdavSyncComplete);
       }
     } catch (e, s) {
-      if (e is DioException && e.type == DioExceptionType.connectionError) {
+      final cause = e is SyncStepException ? e.cause : e;
+      if (cause is DioException &&
+          cause.type == DioExceptionType.connectionError) {
         AnxToast.show('Sync connection failed, check your network');
         AnxLog.severe('Sync connection failed, connection error\n$e, $s');
       } else {
@@ -371,6 +381,10 @@ class Sync extends _$Sync {
     remoteCoversName = List.generate(
         remoteCovers.length, (index) => 'cover/${remoteCovers[index].name!}');
 
+    AnxLog.info(
+        'Sync files: remote books ${remoteBooks.length}, remote covers '
+        '${remoteCovers.length}, current books ${currentBooks.length}, '
+        'current covers ${currentCover.length}');
     List<String> totalCurrentFiles = [...currentCover, ...currentBooks];
     List<String> totalRemoteFiles = [...remoteBooksName, ...remoteCoversName];
 
