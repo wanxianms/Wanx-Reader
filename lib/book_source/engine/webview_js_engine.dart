@@ -170,7 +170,7 @@ class WebViewJsEngine implements JsEngine {
         // Wrapper always returns a JSON string; null means the JS threw
         // outside its try/catch (or a syntax error). Surface it instead
         // of silently returning '' (which blanked the explore page).
-        throw const JsNotSupported('JS 执行无返回值（脚本可能报错）');
+        throw const JsNotSupported('JS 执行无返回值（包装层语法错误或 WebView 未就绪）');
       }
       var text = raw.toString();
       // Android may return the JS string JSON-quoted.
@@ -361,7 +361,7 @@ class WebViewJsEngine implements JsEngine {
       });
     }
     return '''
-(function(){
+(function(){ try {
   var result = ${jsonEncode(context.result ?? '')};
   var baseUrl = ${jsonEncode(context.baseUrl ?? context.source.bookSourceUrl)};
   var src = baseUrl;
@@ -502,9 +502,9 @@ class WebViewJsEngine implements JsEngine {
   function __bytes(s){ if (s == null) return new Uint8Array(0); if (s instanceof Uint8Array) return s; if (Array.isArray(s)) return new Uint8Array(s); var str = String(s); var out = []; for (var i=0;i<str.length;i++){ var c=str.charCodeAt(i); if(c<128)out.push(c); else { var e=encodeURIComponent(str[i]).slice(1).split('%'); for(var j=0;j<e.length;j++) out.push(parseInt(e[j],16)); } } return new Uint8Array(out); }
   function __str(b){ if (b == null) return ''; if (typeof b === 'string') return b; var u = b instanceof Uint8Array ? b : new Uint8Array(b); var s=''; for(var i=0;i<u.length;i++) s += '%' + ('0'+u[i].toString(16)).slice(-2); try { return decodeURIComponent(s); } catch(e){ var r=''; for(var i=0;i<u.length;i++) r+=String.fromCharCode(u[i]); return r; } }
   function __b64enc(b){ var u=__bytes(b), s=''; for(var i=0;i<u.length;i++) s+=String.fromCharCode(u[i]); return btoa(s); }
-  function __b64dec(s){ var bin=atob(String(s).replace(/\s/g,'')); var u=new Uint8Array(bin.length); for(var i=0;i<bin.length;i++) u[i]=bin.charCodeAt(i); return u; }
+  function __b64dec(s){ var bin=atob(String(s).replace(/\\s/g,'')); var u=new Uint8Array(bin.length); for(var i=0;i<bin.length;i++) u[i]=bin.charCodeAt(i); return u; }
   function __hex(b){ var u=__bytes(b), s=''; for(var i=0;i<u.length;i++) s+=('0'+u[i].toString(16)).slice(-2); return s; }
-  function __unhex(s){ s=String(s).replace(/\s/g,''); var u=new Uint8Array(s.length/2); for(var i=0;i<u.length;i++) u[i]=parseInt(s.substr(i*2,2),16); return u; }
+  function __unhex(s){ s=String(s).replace(/\\s/g,''); var u=new Uint8Array(s.length/2); for(var i=0;i<u.length;i++) u[i]=parseInt(s.substr(i*2,2),16); return u; }
   function __md5(input){
     function rl(n,c){ return (n<<c)|(n>>>(32-c)); }
     function add(x,y){ return (x+y)|0; }
@@ -537,7 +537,7 @@ class WebViewJsEngine implements JsEngine {
     if (!node) return null;
     var e = {
       _node: node,
-      text: function(){ return (node.textContent || '').replace(/\s+/g,' ').trim(); },
+      text: function(){ return (node.textContent || '').replace(/\\s+/g,' ').trim(); },
       ownText: function(){ var s=''; for(var i=0;i<node.childNodes.length;i++) if(node.childNodes[i].nodeType===3) s+=node.childNodes[i].textContent; return s.trim(); },
       html: function(){ return node.innerHTML || ''; },
       outerHtml: function(){ return node.outerHTML || ''; },
@@ -579,7 +579,7 @@ class WebViewJsEngine implements JsEngine {
     root.select = function(css){ return __els(doc.querySelectorAll(css)); };
     root.body = function(){ return __el(doc.body); };
     root.title = function(){ return doc.title || ''; };
-    root.text = function(){ return doc.body ? (doc.body.textContent||'').replace(/\s+/g,' ').trim() : ''; };
+    root.text = function(){ return doc.body ? (doc.body.textContent||'').replace(/\\s+/g,' ').trim() : ''; };
     root.html = function(){ return doc.documentElement.outerHTML; };
     root.outerHtml = root.html;
     return root;
@@ -615,7 +615,7 @@ class WebViewJsEngine implements JsEngine {
   };
   // Extra java.* APIs (overwrite/add; previous semantics kept where noted)
   java.get = function(a, b){
-    if (typeof a === 'string' && /^https?:\/\//.test(a)) {
+    if (typeof a === 'string' && /^https?:\\/\\//.test(a)) {
       var opts = null;
       if (b && typeof b === 'object') opts = { headers: b };
       return __response(__ajaxBody(a, opts), a);
@@ -694,7 +694,7 @@ class WebViewJsEngine implements JsEngine {
         if (step.indexOf('class.')===0) found = node.getElementsByClassName(step.split('.')[1]);
         else if (step.indexOf('id.')===0) { var e=document; var x=node.querySelector('#'+step.split('.')[1]); if(x)found=[x]; }
         else if (step.indexOf('tag.')===0) found = node.getElementsByTagName(step.split('.')[1]);
-        else if (/^[a-zA-Z][\w-]*\$/.test(step)) found = node.getElementsByTagName(step);
+        else if (/^[a-zA-Z][\\w-]*\$/.test(step)) found = node.getElementsByTagName(step);
         else { try { found = node.querySelectorAll(step); } catch(e){} }
         for (var j=0;j<found.length;j++) next.push(found[j]);
       });
@@ -715,7 +715,7 @@ class WebViewJsEngine implements JsEngine {
       try {
         var data = typeof result === 'string' ? JSON.parse(result) : result;
         var cur = [data], rest = r.substring(1), m;
-        var re = /^\.([A-Za-z0-9_]+)|^\[(\*|\d+)\]|^\['([^']+)'\]|^\["([^"]+)"\]/;
+        var re = /^\\.([A-Za-z0-9_]+)|^\\[(\\*|\\d+)\\]|^\\['([^']+)'\\]|^\\["([^"]+)"\\]/;
         while (rest) { m = re.exec(rest); if (!m) break; rest = rest.substring(m[0].length);
           var nx = [];
           cur.forEach(function(n){
@@ -822,7 +822,10 @@ class WebViewJsEngine implements JsEngine {
     if (e && e.__wanxBrowser) {
       return JSON.stringify({ok: false, browser: e.__wanxBrowser, store: __store});
     }
-    return JSON.stringify({ok: false, error: String(e && e.message ? e.message : e), store: __store});
+    return JSON.stringify({ok: false, error: String(e && e.message ? e.message : e) + (e && e.stack ? '\\n' + String(e.stack).substring(0, 500) : ''), store: __store});
+  }
+  } catch (e) {
+    return JSON.stringify({ok: false, error: 'JS包装层错误: ' + String(e && e.message ? e.message : e) + (e && e.stack ? '\\n' + String(e.stack).substring(0, 500) : ''), store: (typeof __store !== 'undefined' && __store) ? __store : {}});
   }
 })()
 ''';
