@@ -926,7 +926,11 @@ class WebdavClient extends SyncClientBase {
         }
         final out = io.File(localPath);
         await out.parent.create(recursive: true);
-        await body.stream.pipe(out.openWrite());
+        final sink = out.openWrite();
+        await for (final chunk in body.stream) {
+          sink.add(chunk);
+        }
+        await sink.close();
       });
 
   @override
